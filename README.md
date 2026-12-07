@@ -13,8 +13,10 @@ This repository hosts the computational models, analysis scripts, and data assoc
   - [1. Prepare Input Files](#1-prepare-input-files)
   - [2. Configure Settings](#2-configure-settings)
   - [3. Run the Pipeline](#3-run-the-pipeline)
+  - [4. Interactive Run Launcher (optional)](#4-interactive-run-launcher-optional)
   - [Filtering & Quality Criteria](#filtering--quality-criteria)
 - [Retrieve Results](#retrieve-results)
+  - [Interactive Analysis Viewer (optional)](#interactive-analysis-viewer-optional)
 - [License](#license)
 - [Contact](#contact)
 
@@ -87,6 +89,18 @@ enhanced_mode = false
 # Glycan model: no_glycans (PTM mode) or glycans (full glycan masking)
 glycan_model = no_glycans
 
+# When true (glycans only): attach a single NAG after sequon/neighborhood relax,
+# gate on nag_score_cutoff, then build Man5 + tree modeler.
+# nag_score_cutoff: 5 = max +5 REU vs WT; 5% = allow up to 5% worse than |E_WT|.
+# nag_pre_scan_relax: local (~10 Å neighborhood; default) or full (whole-pose FastRelax).
+# Failed decoys skip GlycanTreeModeler. no_glycans ignores this flag.
+enable_pre_scan = false
+nag_pre_scan_relax = local
+nag_score_cutoff = 5%
+
+# GlycanTreeModeler glycan_sampler_rounds (glycans only). Default/paper = 150; use 25 for faster screens.
+glycan_sampler_rounds = 25
+
 # Batch size for Rosetta glycan masking (glycan_model = glycans only).
 # Each position is split into batches of this many structures for HPC robustness.
 # Set to < 1 to fall back to a single batch per position.
@@ -115,7 +129,7 @@ The entrypoint is `./run_glass_nextflow.sh` (Nextflow). It reads `config/config.
 
 1. **Optional initial relax** (if `initial_relax = true`) — parallel replicates, then picks the best structure. Use this for predicted structures or EM/X-ray structures that have not previously been relaxed with Rosetta.
 2. **Prepare positions** — derives valid candidate positions from `position_ranges` and the PDB.
-3. **Glycan masking** — runs `glycan_model = no_glycans` (PTM scoring) or `glycans` (full glycan modeling, with batching via `glycan_batch_size`).
+3. **Glycan masking** — runs `glycan_model = no_glycans` (PTM scoring) or `glycans` (full glycan modeling, with batching via `glycan_batch_size`). With `enable_pre_scan = true`, each glycans decoy first builds a single NAG and must pass `nag_score_cutoff` (`5` = REU ΔE, or `5%` = relative to |E_WT| via `CalculatorMetric` + `SimpleMetricFilter`, which logs value vs cutoff like RMSD) before Man5 + `GlycanTreeModeler`.
 4. **Merge & analyze** — merges score files and runs the analysis. Jobs use `errorStrategy 'ignore'`, so partial failures still produce merged results when scorefiles exist.
 
 **Run commands:**
@@ -151,6 +165,28 @@ disown   # detach from the login session
 See `workflows/nextflow/conf/README.md` for full profile documentation. On HPC systems where compute nodes lack Docker, use `container_backend = apptainer` with `rosetta_apptainer_image` pointing to a `.sif` on shared storage.
 
 > **Note:** Previous Snakemake workflows were removed in favor of Nextflow. Older reproducibility commands can be recovered from git history if needed.
+
+### 4. Interactive Run Launcher (optional)
+
+Additive localhost UI to pick residues in 3D, overlay a **session** config (never writes `config/config.ini`), start full Nextflow, and watch per-position Rosetta progress.
+
+```bash
+./scripts/serve_run_launcher.sh
+# → http://127.0.0.1:8787/
+```
+
+What it does:
+
+- Loads PDBs from `input_files/` in 3Dmol (cartoon by chain; optional surface / white background)
+- Multi-select residues (click, ranges, **Surface** / **Boundary**, **wild-type sequons**)
+- Starts `./run_glass_nextflow.sh local --config <session.ini>` with a unique results stamp
+- Live progress table + stage coloring while the run is active
+
+Session files land in `results/_launcher_sessions/<stamp>/` (`session_config.ini`, `selection.json`, `run_meta.json`).
+
+When analysis outputs exist, use **Open interactive analysis** in the launcher: it builds the interactive report if needed, refreshes the hub, and navigates to `/results/interactive_hub/` on the **same** server (no second process). You can still use the standalone hub scripts below. DEBUG: `GLASS_LAUNCHER_DEBUG=1` · port `--port 8787` / `GLASS_LAUNCHER_PORT`.
+
+More detail: `analysis/README.md`, `scripts/README.md`.
 
 ---
 
@@ -222,9 +258,53 @@ This script will:
 - Merge the remaining scorefiles into `results/<pdb>_<glycan_model>/<pdb_name>.sc`
 - Run the standard GLASS analysis on the merged scorefile
 
+### Silent decoys (default) and extracting PDBs
+
+Glycan-masking decoy output is controlled by `decoy_output` in `config/config.ini` (also in the run launcher overlay):
+
+| Value | Behavior |
+|-------|----------|
+| `silent` (default) | Binary silent `.out` only (`-out:pdb false`). Smaller/faster. |
+| `pdb` | Write **all** decoy PDBs directly (`-out:pdb true`); no silent files. |
+
+Analysis and ranking still use `.sc` only. With `silent`, materialize the **best decoy per position** (lowest `total_score`) as needed:
+
+```bash
+./scripts/extract_improved_pdbs.sh results/<run>
+./scripts/extract_improved_pdbs.sh results/<run> --position 42
+```
+
+The interactive viewer does this automatically when `extract_improved_pdbs = true` (default). `initial_relax` always writes PDBs.
+
+### Interactive Analysis Viewer (optional)
+
+Standalone HTML viewer for **finished** runs (Plotly scatter, position table, 3Dmol). Not part of Nextflow; build/serve after analysis CSVs exist.
+
+```bash
+# Hub: browse all results runs in one browser tab
+./scripts/serve_interactive_hub.sh
+./scripts/serve_interactive_hub.sh --build-missing   # also build viewers that are missing
+# → http://127.0.0.1:8765/results/interactive_hub/
+
+# Single run
+./scripts/serve_interactive_report.sh --latest
+./scripts/serve_interactive_report.sh results/<pdb>_<glycan>_<stamp>
+
+# Build only (no server)
+./scripts/build_interactive_report.sh --latest
+```
+
+Per-run output: `analysis_results/interactive/`. Hub: `results/interactive_hub/`.
+
+From the [Interactive Run Launcher](#4-interactive-run-launcher-optional), **Open interactive analysis** builds the viewer if needed and opens this hub on the same localhost server. These scripts remain the standalone path when the launcher is not running.
+
+DEBUG: `GLASS_HTML_VIEW_DEBUG=1` · port `--port 8765` / `GLASS_HTML_PORT`. Details: `analysis/README.md`.
+
 ### Analysis Outputs
 
-After successful completion, results are written to `results/{pdb_name}_{glycan_model}/`:
+After successful completion, results are written to `results/{pdb_name}_{glycan_model}_{YYYYMMDD_HHMMSS}/` so repeat runs do not overwrite. The latest stamp is recorded under `results/{pdb_name}_{glycan_model}/.glass/latest_run_stamp` for `-resume` and postprocess. Override with `GLASS_RESULTS_STAMP=...` to reuse a specific run folder.
+
+Contents of the run folder:
 
 | File / Directory | Description |
 |---|---|

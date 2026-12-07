@@ -1,0 +1,1119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GLASS Run Launcher</title>
+  <script src="https://3Dmol.org/build/3Dmol-min.js"></script>
+  <style>
+    :root {
+      /* Test palette from Github_Glass_theme.png (lavender / mauve / rose) */
+      --bg: #14111c;
+      --panel: #1f1a2b;
+      --border: #3d3555;
+      --text: #f2eef8;
+      --muted: #b0a4c4;
+      --accent: #b08fd0;
+      --accent-deep: #805080;
+      --rose: #c18fa5;
+      --ok: #6bcf9b;
+      --warn: #e6b84d;
+      --fail: #e07a8a;
+      --wait: #7a7090;
+      --run: #9d8abf;
+      /* Selection vs WT must stay clearly distinct in 3D + chips */
+      --sel: #f0c14d;
+      --wt: #c44dff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+      background:
+        radial-gradient(1200px 500px at 10% -10%, rgba(192, 143, 165, 0.18), transparent 55%),
+        radial-gradient(900px 420px at 95% 0%, rgba(128, 80, 128, 0.22), transparent 50%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 0.65rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+      background: rgba(31, 26, 43, 0.85);
+      backdrop-filter: blur(10px);
+    }
+    header .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    header .logo {
+      height: 44px;
+      width: auto;
+      display: block;
+      border-radius: 4px;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    header .sub { color: var(--muted); font-size: 0.85rem; }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(280px, 340px) 1fr minmax(280px, 360px);
+      gap: 0;
+      height: calc(100vh - 64px);
+    }
+    @media (max-width: 1100px) {
+      .layout {
+        grid-template-columns: 1fr;
+        height: auto;
+      }
+      #viewer { min-height: 420px; }
+    }
+    .panel {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      overflow: auto;
+      padding: 0.9rem 1rem 1.4rem;
+    }
+    .panel:last-child { border-right: none; border-left: 1px solid var(--border); }
+    .panel h2 {
+      margin: 0 0 0.65rem;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    label {
+      display: block;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 0.55rem 0 0.2rem;
+    }
+    label.check-row {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      margin: 0.55rem 0 0.15rem;
+      color: var(--text);
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+    label.check-row input { width: auto; margin: 0; accent-color: var(--accent); }
+    .swatch {
+      display: inline-block;
+      width: 0.75rem;
+      height: 0.75rem;
+      border-radius: 2px;
+      margin-left: 0.25rem;
+      vertical-align: middle;
+    }
+    .swatch.sel { background: var(--sel); }
+    .swatch.wt { background: var(--wt); }
+    select, input[type="text"], input[type="number"] {
+      width: 100%;
+      background: #161222;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+      padding: 0.4rem 0.5rem;
+      font-size: 0.9rem;
+    }
+    .row { display: flex; gap: 0.5rem; align-items: center; }
+    .row > * { flex: 1; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      border: 1px solid var(--border);
+      background: #2a2438;
+      color: var(--text);
+      border-radius: 4px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.88rem;
+      cursor: pointer;
+      margin-top: 0.5rem;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #6a4a7a 0%, #805080 55%, #5a4878 100%);
+      border-color: var(--accent);
+    }
+    .btn-danger { background: #4a2230; border-color: var(--fail); }
+    .btn-row { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
+    #viewer {
+      position: relative;
+      background: #100e18;
+      min-height: 360px;
+    }
+    #viewer canvas { outline: none; }
+    .hint {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.35rem;
+      line-height: 1.35;
+    }
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.5rem;
+      max-height: 140px;
+      overflow: auto;
+    }
+    .chip {
+      background: #2a2438;
+      border: 1px solid var(--sel);
+      color: var(--sel);
+      border-radius: 3px;
+      padding: 0.15rem 0.4rem;
+      font-size: 0.78rem;
+      cursor: pointer;
+    }
+    .chip.wt {
+      border-color: var(--wt);
+      color: #e0b0ff;
+    }
+    .chip:hover { background: #3a2f4a; }
+    .status-line {
+      font-size: 0.82rem;
+      margin: 0.5rem 0;
+      color: var(--muted);
+    }
+    .status-line strong { color: var(--text); }
+    table.prog {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.78rem;
+    }
+    table.prog th, table.prog td {
+      text-align: left;
+      padding: 0.28rem 0.35rem;
+      border-bottom: 1px solid var(--border);
+    }
+    table.prog th { color: var(--muted); font-weight: 500; }
+    .bar-wrap {
+      background: #100e18;
+      border-radius: 2px;
+      height: 8px;
+      overflow: hidden;
+      min-width: 60px;
+    }
+    .bar {
+      height: 100%;
+      background: var(--run);
+      width: 0%;
+      transition: width 0.3s;
+    }
+    .bar.done { background: var(--ok); }
+    .bar.failed { background: var(--fail); }
+    .bar.waiting { background: var(--wait); }
+    .tag {
+      display: inline-block;
+      padding: 0.05rem 0.35rem;
+      border-radius: 3px;
+      font-size: 0.72rem;
+    }
+    .tag.waiting { background: #2a2438; color: var(--wait); }
+    .tag.running { background: #3a2a55; color: var(--accent); }
+    .tag.done { background: #1a3d2e; color: var(--ok); }
+    .tag.failed { background: #3d1a28; color: var(--fail); }
+    .msg {
+      margin-top: 0.6rem;
+      padding: 0.45rem 0.55rem;
+      border-radius: 4px;
+      font-size: 0.8rem;
+      display: none;
+    }
+    .msg.show { display: block; }
+    .msg.err { background: #3d1a28; color: #ffb4c4; }
+    .msg.ok { background: #1a3d2e; color: #b4ffd4; }
+    details.config { margin-top: 0.75rem; }
+    details.config summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.8rem;
+      margin-bottom: 0.4rem;
+    }
+    details.config.advanced summary {
+      color: var(--accent);
+      font-weight: 500;
+    }
+    .field-hint {
+      font-size: 0.7rem;
+      color: var(--muted);
+      margin: 0.1rem 0 0.25rem;
+      line-height: 1.3;
+    }
+    #advancedFields label { margin-top: 0.65rem; }
+    a.link { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="logo" id="logoImg" src="/static/logo.png" alt="GLASS" hidden />
+      <h1>GLASS Run Launcher</h1>
+    </div>
+    <span class="sub">localhost · session overlay only · never edits config/config.ini</span>
+  </header>
+  <div class="layout">
+    <aside class="panel" id="left">
+      <h2>Structure</h2>
+      <label for="pdbSelect">PDB (input_files)</label>
+      <select id="pdbSelect"></select>
+      <label for="chainId">Chain</label>
+      <input id="chainId" type="text" value="A" maxlength="4" />
+      <label class="check-row" for="showSurface">
+        <input id="showSurface" type="checkbox" />
+        Show molecular surface
+      </label>
+      <label class="check-row" for="lightBg">
+        <input id="lightBg" type="checkbox" />
+        White background
+      </label>
+      <p class="hint">Click a residue in the 3D view to toggle selection. Cartoon is colored by chain; selected sites recolor; enable “Show atoms” for sticks.</p>
+
+      <h2 style="margin-top:1rem">Selection</h2>
+      <div class="btn-row" style="margin-top:0">
+        <button class="btn" id="btnSurface" type="button" title="Select surface layer residues">Surface</button>
+        <button class="btn" id="btnBoundary" type="button" title="Select boundary layer residues">Boundary</button>
+        <button class="btn" id="btnSurfBound" type="button" title="Select surface + boundary">Surf+bound</button>
+      </div>
+      <label class="check-row" for="selWildType" title="Native N–X–S/T Asn starts (classic + enhanced if enabled)">
+        <input id="selWildType" type="checkbox" />
+        Select wild-type sequons
+        <span class="swatch wt" title="WT = violet"></span>
+      </label>
+      <p class="hint" style="margin-top:0.15rem">
+        <span class="swatch sel" title="Manual/layer"></span> manual/layer
+        ·
+        <span class="swatch wt" title="Wild-type"></span> wild-type
+      </p>
+      <div class="row">
+        <input id="addRange" type="text" placeholder="6,9,12 · 10-15 · or surface" autocomplete="off" />
+        <button class="btn" id="btnAddRange" type="button" style="flex:0;margin-top:0">Add</button>
+      </div>
+      <label class="check-row" for="showAtoms">
+        <input id="showAtoms" type="checkbox" />
+        Show atoms (sticks) for selected residues
+      </label>
+      <p class="hint">Gold = manual/layer selection · violet = wild-type sequons. Layer keywords use <code>get_surface_residues</code>.</p>
+      <div class="chip-list" id="chipList"></div>
+      <div class="btn-row">
+        <button class="btn" id="btnClear" type="button">Clear</button>
+        <span class="status-line" id="selCount">0 selected</span>
+      </div>
+
+      <details class="config" open>
+        <summary>Run config (session overlay)</summary>
+        <div id="commonFields"></div>
+      </details>
+      <details class="config advanced">
+        <summary>Advanced (all other config.ini keys)</summary>
+        <p class="hint">Overrides the same keys as <code>config/config.ini</code> for this session only. PDB / chain / selected positions are set above.</p>
+        <div id="advancedFields"></div>
+      </details>
+
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btnStart" type="button" disabled>Start run</button>
+        <button class="btn btn-danger" id="btnStop" type="button" disabled>Stop</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="btnOpenAnalysis" type="button" disabled title="Build interactive report if needed, then open the analysis hub on this same server">
+          Open interactive analysis
+        </button>
+      </div>
+      <div class="msg" id="msg"></div>
+      <p class="hint">Starts <code>./run_glass_nextflow.sh local --config &lt;session.ini&gt;</code> with a unique results stamp. Analysis opens the hub under <code>/results/interactive_hub/</code> (no second server).</p>
+    </aside>
+
+    <div id="viewer"></div>
+
+    <aside class="panel" id="right">
+      <h2>Live progress</h2>
+      <div class="status-line" id="runStatus">No active run</div>
+      <div class="bar-wrap" style="height:10px;margin-bottom:0.6rem">
+        <div class="bar" id="overallBar"></div>
+      </div>
+      <div id="analysisLink" class="hint" style="display:none;margin-bottom:0.6rem"></div>
+      <div style="overflow:auto;max-height:calc(100vh - 180px)">
+        <table class="prog">
+          <thead>
+            <tr><th>Pos</th><th>Stage</th><th></th><th></th></tr>
+          </thead>
+          <tbody id="progBody"></tbody>
+        </table>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const DEBUG = /[?&]debug=1/.test(location.search) || false;
+    function dbg(...a) { if (DEBUG) console.log("[launcher]", ...a); }
+
+    const selected = new Set();
+    const wtSelected = new Set(); // subset of selected that are wild-type sequon Asn sites
+    let knownWt = new Set(); // all WT Asn for current PDB/chain
+    let viewer = null;
+    let pdbText = "";
+    let pollTimer = null;
+    let stageColors = {}; // position -> status (only while a run is active)
+
+    const STAGE_COLOR = {
+      waiting: "0x7a7090",
+      running: "0xb08fd0",
+      done: "0x6bcf9b",
+      failed: "0xe07a8a",
+    };
+
+    // Shared per-chain colors for cartoon + surface (no residue rainbow).
+    const CHAIN_PALETTE = [
+      "0x4C78A8", "0xF58518", "0x54A24B", "0xE45756",
+      "0x72B7B2", "0xB279A2", "0xFF9DA6", "0x9D755D",
+      "0xBAB0AC", "0xEECA3B",
+    ];
+    // Slightly darker variants for white background (less washed-out).
+    const CHAIN_PALETTE_LIGHT_BG = [
+      "0x2F5A8A", "0xC46800", "0x2F7A28", "0xC23030",
+      "0x2A7A75", "0x7A3A6A", "0xC84858", "0x6A4028",
+      "0x6A605C", "0xB89010",
+    ];
+    const SEL_COLOR = "0xf0c14d"; // manual / layer / surface picks (amber)
+    const WT_COLOR = "0xc44dff";  // wild-type sequon Asn (vivid purple)
+    let modelChains = [];
+
+    function showMsg(text, ok) {
+      const el = document.getElementById("msg");
+      el.textContent = text;
+      el.className = "msg show " + (ok ? "ok" : "err");
+    }
+    function clearMsg() {
+      const el = document.getElementById("msg");
+      el.className = "msg";
+      el.textContent = "";
+    }
+
+    const LAYER_ALIASES = {
+      surface: "surface",
+      boundary: "boundary",
+      surface_and_boundary: "surface_and_boundary",
+      "surface+boundary": "surface_and_boundary",
+      surf_bound: "surface_and_boundary",
+      "surf+bound": "surface_and_boundary",
+    };
+
+    function parseRangeText(text) {
+      const out = [];
+      const layers = [];
+      for (const part of String(text).split(/[,\s]+/).filter(Boolean)) {
+        const low = part.toLowerCase();
+        if (LAYER_ALIASES[low]) {
+          layers.push(LAYER_ALIASES[low]);
+          continue;
+        }
+        const m = part.match(/^(\d+)\s*-\s*(\d+)$/);
+        if (m) {
+          let a = +m[1], b = +m[2];
+          if (a > b) [a, b] = [b, a];
+          for (let i = a; i <= b; i++) out.push(i);
+        } else if (/^\d+$/.test(part)) {
+          out.push(+part);
+        }
+      }
+      return { positions: out, layers };
+    }
+
+    function currentPdbStem() {
+      const sel = document.getElementById("pdbSelect");
+      const opt = sel.selectedOptions[0];
+      if (opt && opt.dataset.stem) return opt.dataset.stem;
+      return (sel.value || "").replace(/\.pdb$/i, "");
+    }
+
+    async function addLayerSelection(layer, { replace = false } = {}) {
+      clearMsg();
+      const stem = currentPdbStem();
+      const chain = document.getElementById("chainId").value.trim() || "A";
+      if (!stem) { showMsg("Pick a PDB first", false); return; }
+      showMsg("Resolving " + layer + " residues…", true);
+      try {
+        const q = new URLSearchParams({ pdb: stem, chain, layer });
+        const r = await fetch("/api/layers?" + q.toString());
+        const j = await r.json();
+        if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+        if (replace) {
+          selected.clear();
+          wtSelected.clear();
+          document.getElementById("selWildType").checked = false;
+        }
+        for (const p of (j.positions || [])) selected.add(+p);
+        // Keep WT coloring for any WT Asn that remain in the selection.
+        for (const p of knownWt) {
+          if (selected.has(p)) wtSelected.add(p);
+        }
+        updateSelUI();
+        refreshHighlight();
+        showMsg(
+          (replace ? "Selected " : "Added ") + (j.n || 0) + " " + layer + " residue(s) on chain " + chain,
+          true
+        );
+        dbg("layer", layer, j.positions);
+      } catch (e) {
+        showMsg(String(e.message || e), false);
+      }
+    }
+
+    async function addFromRangeField() {
+      const raw = document.getElementById("addRange").value;
+      const { positions, layers } = parseRangeText(raw);
+      for (const p of positions) selected.add(p);
+      for (const layer of layers) {
+        await addLayerSelection(layer, { replace: false });
+      }
+      document.getElementById("addRange").value = "";
+      updateSelUI();
+      refreshHighlight();
+      if (!positions.length && !layers.length && raw.trim()) {
+        showMsg("Nothing to add — use numbers, ranges, or surface/boundary", false);
+      }
+    }
+
+    function updateSelUI() {
+      const chips = document.getElementById("chipList");
+      chips.innerHTML = "";
+      const sorted = [...selected].sort((a, b) => a - b);
+      for (const p of sorted) {
+        const c = document.createElement("span");
+        const isWt = wtSelected.has(p);
+        c.className = "chip" + (isWt ? " wt" : "");
+        c.textContent = String(p) + (isWt ? " WT" : "");
+        c.title = isWt ? "Wild-type sequon — click to remove" : "Remove";
+        c.onclick = () => {
+          selected.delete(p);
+          wtSelected.delete(p);
+          updateSelUI();
+          refreshHighlight();
+        };
+        chips.appendChild(c);
+      }
+      const nWt = sorted.filter((p) => wtSelected.has(p)).length;
+      document.getElementById("selCount").textContent =
+        sorted.length + " selected" + (nWt ? " (" + nWt + " WT)" : "");
+      const running = document.body.dataset.running === "1";
+      document.getElementById("btnStart").disabled = sorted.length < 1 || running;
+    }
+
+    function discoverChains() {
+      const seen = new Set();
+      try {
+        const atoms = viewer.selectedAtoms({}) || [];
+        for (const a of atoms) {
+          if (a.chain != null && a.chain !== "") seen.add(String(a.chain));
+        }
+      } catch (e) {
+        dbg("discoverChains", e);
+      }
+      modelChains = [...seen].sort();
+      if (!modelChains.length) modelChains = ["A"];
+      dbg("chains", modelChains);
+    }
+
+    function isLightBg() {
+      return !!(document.getElementById("lightBg") || {}).checked;
+    }
+
+    function chainPalette() {
+      return isLightBg() ? CHAIN_PALETTE_LIGHT_BG : CHAIN_PALETTE;
+    }
+
+    function applyBaseCartoon() {
+      const palette = chainPalette();
+      const opac = isLightBg() ? 1.0 : 0.95;
+      viewer.setStyle({}, { cartoon: { color: isLightBg() ? "0x333333" : "white", opacity: opac } });
+      modelChains.forEach((ch, i) => {
+        viewer.setStyle(
+          { chain: ch },
+          { cartoon: { color: palette[i % palette.length], opacity: opac } }
+        );
+      });
+    }
+
+    function selectionColorForRes(resi) {
+      // Stage colors only while a run is active (avoid sticky grey after finish).
+      if (document.body.dataset.running === "1" && stageColors[String(resi)]) {
+        const st = stageColors[String(resi)];
+        return STAGE_COLOR[st] || STAGE_COLOR.waiting;
+      }
+      if (wtSelected.has(resi)) return WT_COLOR;
+      return SEL_COLOR;
+    }
+
+    async function fetchWildTypeSequons() {
+      const stem = currentPdbStem();
+      const chain = document.getElementById("chainId").value.trim() || "A";
+      const enhEl = document.getElementById(cfgFieldId("enhanced_mode"));
+      const enhanced = !!(enhEl && enhEl.value === "true");
+      const q = new URLSearchParams({
+        pdb: stem,
+        chain,
+        enhanced: enhanced ? "true" : "false",
+      });
+      const r = await fetch("/api/sequons?" + q.toString());
+      const j = await r.json();
+      if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+      knownWt = new Set((j.positions || []).map((p) => +p));
+      return j;
+    }
+
+    async function applyWildTypeToggle() {
+      const on = !!(document.getElementById("selWildType") || {}).checked;
+      clearMsg();
+      try {
+        // Always drop previous WT-toggle picks first (handles enhanced_mode changes).
+        for (const p of [...wtSelected]) {
+          selected.delete(p);
+          wtSelected.delete(p);
+        }
+        if (on) {
+          const j = await fetchWildTypeSequons();
+          for (const p of (j.positions || [])) {
+            selected.add(+p);
+            wtSelected.add(+p);
+          }
+          showMsg(
+            "Selected " + (j.n || 0) + " WT sequon(s) " +
+            "(classic " + (j.n_classic || 0) +
+            (j.include_enhanced ? ", enhanced " + (j.n_enhanced || 0) : "") + ")",
+            true
+          );
+        } else {
+          showMsg("Removed wild-type sequon selection", true);
+        }
+        updateSelUI();
+        refreshHighlight();
+      } catch (e) {
+        document.getElementById("selWildType").checked = false;
+        showMsg(String(e.message || e), false);
+      }
+    }
+
+    function selectionByColor() {
+      const byColor = new Map();
+      for (const p of selected) {
+        const color = selectionColorForRes(p);
+        if (!byColor.has(color)) byColor.set(color, []);
+        byColor.get(color).push(p);
+      }
+      return byColor;
+    }
+
+    /** Same color rules as cartoon / sticks — used by surface colorfunc. */
+    function colorForAtom(atom, workChain) {
+      const palette = chainPalette();
+      const ch = atom && atom.chain != null ? String(atom.chain) : "";
+      const resi = atom && atom.resi != null ? +atom.resi : null;
+      if (resi != null && selected.has(resi) && ch === workChain) {
+        return selectionColorForRes(resi);
+      }
+      let idx = modelChains.indexOf(ch);
+      if (idx < 0) idx = 0;
+      return palette[idx % palette.length];
+    }
+
+    function applySurface(workChain) {
+      try {
+        if (typeof viewer.removeAllSurfaces === "function") viewer.removeAllSurfaces();
+      } catch (e) { dbg("removeAllSurfaces", e); }
+      const show = !!(document.getElementById("showSurface") || {}).checked;
+      if (!show || typeof $3Dmol === "undefined") return;
+      const surfType = $3Dmol.SurfaceType.VDW;
+      const opac = isLightBg() ? 1.0 : 0.95;
+      // One surface; per-atom colors match cartoon/sticks exactly (incl. selection).
+      viewer.addSurface(
+        surfType,
+        {
+          opacity: opac,
+          colorfunc: function (atom) {
+            return colorForAtom(atom, workChain);
+          },
+        },
+        {}
+      );
+    }
+
+    function applyBackground() {
+      if (!viewer) return;
+      const light = isLightBg();
+      const hex = light ? "0xffffff" : "0x0a0e12";
+      viewer.setBackgroundColor(hex);
+      const el = document.getElementById("viewer");
+      if (el) el.style.background = light ? "#ffffff" : "#0a0e12";
+    }
+
+    function refreshHighlight() {
+      if (!viewer) return;
+      applyBaseCartoon();
+      const chain = document.getElementById("chainId").value.trim() || "A";
+      const byColor = selected.size ? selectionByColor() : new Map();
+      if (byColor.size) {
+        const showAtoms = !!(document.getElementById("showAtoms") || {}).checked;
+        const opac = isLightBg() ? 1.0 : 0.95;
+        for (const [color, resis] of byColor) {
+          const style = { cartoon: { color: color, opacity: opac } };
+          if (showAtoms) {
+            style.stick = { color: color };
+            style.sphere = { scale: 0.22, color: color };
+          }
+          viewer.setStyle({ chain: chain, resi: resis }, style);
+        }
+      }
+      applySurface(chain);
+      applyBackground();
+      viewer.render();
+    }
+
+    function initViewer() {
+      const el = document.getElementById("viewer");
+      viewer = $3Dmol.createViewer(el, { backgroundColor: "0x0a0e12" });
+      el.addEventListener("click", () => {});
+    }
+
+    async function loadPdb(name) {
+      if (!name) return;
+      clearMsg();
+      const url = "/pdb/" + encodeURIComponent(name);
+      const r = await fetch(url);
+      if (!r.ok) { showMsg("Failed to load PDB: " + name, false); return; }
+      pdbText = await r.text();
+      viewer.clear();
+      viewer.addModel(pdbText, "pdb");
+      discoverChains();
+      applyBaseCartoon();
+      viewer.zoomTo();
+      viewer.render();
+
+      // Click → residue toggle via atom click callback
+      viewer.setClickable({}, true, function (atom) {
+        if (!atom || atom.resi == null) return;
+        const chainWant = document.getElementById("chainId").value.trim() || "A";
+        if (atom.chain && atom.chain !== chainWant) return;
+        const resi = +atom.resi;
+        if (selected.has(resi)) {
+          selected.delete(resi);
+          wtSelected.delete(resi);
+          if (!wtSelected.size) document.getElementById("selWildType").checked = false;
+        } else {
+          selected.add(resi);
+          if (knownWt.has(resi)) wtSelected.add(resi);
+        }
+        updateSelUI();
+        refreshHighlight();
+        dbg("toggle", resi, [...selected]);
+      });
+      refreshHighlight();
+    }
+
+    /** Stable DOM id for a config.ini key. */
+    function cfgFieldId(key) {
+      return "cfg_" + String(key).replace(/[^A-Za-z0-9_]/g, "_");
+    }
+
+    function buildConfigControl(field) {
+      const key = field.key;
+      const id = cfgFieldId(key);
+      const wrap = document.createElement("div");
+      wrap.className = "cfg-field";
+      wrap.dataset.configKey = key;
+
+      const lab = document.createElement("label");
+      lab.htmlFor = id;
+      lab.textContent = key;
+      wrap.appendChild(lab);
+
+      let el;
+      if (field.type === "select") {
+        el = document.createElement("select");
+        const opts = field.options || [];
+        for (const o of opts) {
+          const opt = document.createElement("option");
+          opt.value = o;
+          opt.textContent = o;
+          el.appendChild(opt);
+        }
+        // decoy_output: friendlier labels
+        if (key === "decoy_output") {
+          for (const opt of el.options) {
+            if (opt.value === "silent") opt.textContent = "silent (extract PDBs later)";
+            if (opt.value === "pdb") opt.textContent = "pdb (write all decoys)";
+          }
+        }
+      } else {
+        el = document.createElement("input");
+        el.type = field.type === "number" ? "number" : "text";
+        if (field.min != null) el.min = field.min;
+        if (field.placeholder) el.placeholder = field.placeholder;
+        el.autocomplete = "off";
+      }
+      el.id = id;
+      el.dataset.configKey = key;
+      if (field.hint) el.title = field.hint;
+      wrap.appendChild(el);
+      if (field.hint) {
+        const h = document.createElement("div");
+        h.className = "field-hint";
+        h.textContent = field.hint;
+        wrap.appendChild(h);
+      }
+      return wrap;
+    }
+
+    function renderConfigFields(fields) {
+      const common = document.getElementById("commonFields");
+      const advanced = document.getElementById("advancedFields");
+      common.innerHTML = "";
+      advanced.innerHTML = "";
+      const list = Array.isArray(fields) ? fields : [];
+      for (const f of list) {
+        if (!f || !f.key) continue;
+        const host = f.section === "common" ? common : advanced;
+        host.appendChild(buildConfigControl(f));
+      }
+      // Wire WT sequon refresh when enhanced_mode changes.
+      const enh = document.getElementById(cfgFieldId("enhanced_mode"));
+      if (enh) {
+        enh.onchange = () => {
+          if (document.getElementById("selWildType").checked) applyWildTypeToggle();
+        };
+      }
+    }
+
+    function collectConfig() {
+      const out = {};
+      document.querySelectorAll("[data-config-key]").forEach((el) => {
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return;
+        const key = el.dataset.configKey;
+        if (!key) return;
+        out[key] = el.value;
+      });
+      let exclude = (out.exclude_positions || "").trim();
+      // Guard against browser autofill copying pipeline_run_label into exclude.
+      if (exclude.toLowerCase() === "default") exclude = "";
+      out.exclude_positions = exclude;
+      // Default: interactive selection is authoritative unless Advanced opts in.
+      if (out.add_native_sequon_starts_to_position_list == null) {
+        out.add_native_sequon_starts_to_position_list = "false";
+      }
+      return out;
+    }
+
+    function applyDefaults(cfg) {
+      if (!cfg) return;
+      document.querySelectorAll("[data-config-key]").forEach((el) => {
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return;
+        const key = el.dataset.configKey;
+        if (cfg[key] == null) return;
+        // Allow applying empty for exclude / optional paths.
+        el.value = cfg[key];
+      });
+      if (cfg.chain_id) document.getElementById("chainId").value = cfg.chain_id;
+    }
+
+    function renderProgress(status) {
+      const prog = status.progress;
+      const running = !!status.active;
+      document.body.dataset.running = running ? "1" : "0";
+      document.getElementById("btnStop").disabled = !running;
+      if (!running) stageColors = {};
+      updateSelUI();
+
+      const rs = document.getElementById("runStatus");
+      if (!prog && !status.session_id) {
+        rs.innerHTML = "No active run";
+        document.getElementById("progBody").innerHTML = "";
+        document.getElementById("overallBar").style.width = "0%";
+        return;
+      }
+      const name = (prog && prog.result_name) || status.result_dir || "";
+      const bits = [];
+      if (status.session_id) bits.push("session <strong>" + status.session_id + "</strong>");
+      if (status.pid) bits.push("pid " + status.pid);
+      if (name) bits.push("<strong>" + name.split("/").pop() + "</strong>");
+      if (running) bits.push('<span class="tag running">running</span>');
+      else if (status.exit_code != null) bits.push("exit " + status.exit_code);
+      if (prog) {
+        bits.push(
+          (prog.done || 0) + " done · " +
+          (prog.running || 0) + " running · " +
+          (prog.failed || 0) + " failed · " +
+          (prog.waiting || 0) + " waiting"
+        );
+      }
+      rs.innerHTML = bits.join(" · ");
+
+      const frac = prog ? (prog.overall_frac || 0) : 0;
+      const ob = document.getElementById("overallBar");
+      ob.style.width = Math.round(frac * 100) + "%";
+      ob.className = "bar" + (frac >= 1 ? " done" : "");
+
+      const link = document.getElementById("analysisLink");
+      const btnAn = document.getElementById("btnOpenAnalysis");
+      const analysisReady = !!(prog && (prog.has_analysis || prog.has_interactive));
+      // Only enable when analysis outputs exist (avoids confusing errors mid-run).
+      btnAn.disabled = !analysisReady;
+      if (analysisReady) {
+        link.style.display = "block";
+        const rn = prog.result_name || "";
+        if (prog.has_interactive) {
+          link.innerHTML =
+            'Ready — use <strong>Open interactive analysis</strong> or go to ' +
+            '<a class="link" href="/results/' + encodeURIComponent(rn) +
+            '/analysis_results/interactive/">this run</a> · ' +
+            '<a class="link" href="/results/interactive_hub/">hub</a>';
+        } else {
+          link.textContent = "Analysis CSV present — click Open interactive analysis to build the viewer and open the hub";
+        }
+      } else if (status.result_dir || (prog && prog.result_name)) {
+        link.style.display = "block";
+        link.textContent = "Waiting for pipeline analysis to finish before interactive view is available…";
+      } else {
+        link.style.display = "none";
+      }
+
+      const tbody = document.getElementById("progBody");
+      stageColors = {};
+      if (!prog || !prog.positions) {
+        if (!status.session_id) tbody.innerHTML = "";
+        return;
+      }
+      // Fixed full roster: update rows in place by position id (waiting/done stay visible).
+      const existing = new Map();
+      for (const tr of tbody.querySelectorAll("tr[data-pos]")) {
+        existing.set(tr.getAttribute("data-pos"), tr);
+      }
+      const seen = new Set();
+      for (const row of prog.positions) {
+        const pid = String(row.position);
+        seen.add(pid);
+        stageColors[pid] = row.status;
+        const pct = Math.round((row.frac || 0) * 100);
+        const stageHtml =
+          "<span class=\"tag " + row.status + "\">" + (row.label || row.stage) + "</span>";
+        const barHtml =
+          "<div class=\"bar-wrap\"><div class=\"bar " + row.status +
+          "\" style=\"width:" + pct + "%\"></div></div>";
+        const note =
+          (row.has_structure || row.has_pdb ? "struct" : "") +
+          (row.failed && row.fail_reason ? " " + row.fail_reason : "");
+        let tr = existing.get(pid);
+        if (!tr) {
+          tr = document.createElement("tr");
+          tr.setAttribute("data-pos", pid);
+          tr.innerHTML =
+            "<td>" + pid + "</td>" +
+            "<td class=\"col-stage\"></td>" +
+            "<td class=\"col-bar\"></td>" +
+            "<td class=\"col-note\"></td>";
+          tbody.appendChild(tr);
+        }
+        tr.querySelector(".col-stage").innerHTML = stageHtml;
+        tr.querySelector(".col-bar").innerHTML = barHtml;
+        tr.querySelector(".col-note").textContent = note;
+      }
+      for (const [pid, tr] of existing) {
+        if (!seen.has(pid)) tr.remove();
+      }
+      // Keep DOM order aligned with prog.positions (stable from sidecar).
+      for (const row of prog.positions) {
+        const tr = existing.get(String(row.position)) ||
+          tbody.querySelector('tr[data-pos="' + String(row.position) + '"]');
+        if (tr) tbody.appendChild(tr);
+      }
+      refreshHighlight();
+    }
+
+    async function readJsonResponse(r) {
+      const text = await r.text();
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        throw new Error(
+          "Server returned non-JSON (HTTP " + r.status + "). " +
+          "Restart ./scripts/serve_run_launcher.sh to load the latest API. " +
+          "Preview: " + text.replace(/\s+/g, " ").slice(0, 180)
+        );
+      }
+    }
+
+    async function pollStatus() {
+      try {
+        const r = await fetch("/api/run/status");
+        const j = await readJsonResponse(r);
+        renderProgress(j);
+      } catch (e) {
+        dbg("poll error", e);
+      }
+    }
+
+    function startPolling() {
+      if (pollTimer) return;
+      pollTimer = setInterval(pollStatus, 2000);
+      pollStatus();
+    }
+
+    async function bootstrap() {
+      const logo = document.getElementById("logoImg");
+      if (logo) {
+        logo.onload = () => { logo.hidden = false; };
+        logo.onerror = () => { logo.hidden = true; };
+        // Force reload in case cached 404 from before logo was prepared.
+        logo.src = "/static/logo.png?v=1";
+      }
+      initViewer();
+      const [pdbsR, cfgR, stR] = await Promise.all([
+        fetch("/api/pdbs").then((r) => r.json()),
+        fetch("/api/config/defaults").then((r) => r.json()),
+        fetch("/api/run/status").then((r) => r.json()),
+      ]);
+      renderConfigFields(cfgR.fields || []);
+      applyDefaults(cfgR.config || {});
+      const sel = document.getElementById("pdbSelect");
+      sel.innerHTML = "";
+      for (const p of (pdbsR.pdbs || [])) {
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = p.name;
+        opt.dataset.stem = p.stem;
+        sel.appendChild(opt);
+      }
+      if (cfgR.config && cfgR.config.pdb_name) {
+        const want = cfgR.config.pdb_name + ".pdb";
+        for (const o of sel.options) {
+          if (o.value === want) { sel.value = want; break; }
+        }
+      }
+      sel.onchange = () => {
+        selected.clear();
+        wtSelected.clear();
+        knownWt = new Set();
+        stageColors = {};
+        document.getElementById("selWildType").checked = false;
+        updateSelUI();
+        loadPdb(sel.value);
+      };
+      if (sel.value) await loadPdb(sel.value);
+
+      document.getElementById("chainId").onchange = () => {
+        knownWt = new Set();
+        document.getElementById("selWildType").checked = false;
+        refreshHighlight();
+      };
+      document.getElementById("showAtoms").onchange = () => refreshHighlight();
+      document.getElementById("showSurface").onchange = () => refreshHighlight();
+      document.getElementById("lightBg").onchange = () => refreshHighlight();
+      document.getElementById("selWildType").onchange = () => applyWildTypeToggle();
+      document.getElementById("btnClear").onclick = () => {
+        selected.clear();
+        wtSelected.clear();
+        document.getElementById("selWildType").checked = false;
+        updateSelUI();
+        refreshHighlight();
+      };
+      document.getElementById("btnSurface").onclick = () => addLayerSelection("surface", { replace: true });
+      document.getElementById("btnBoundary").onclick = () => addLayerSelection("boundary", { replace: true });
+      document.getElementById("btnSurfBound").onclick = () => addLayerSelection("surface_and_boundary", { replace: true });
+      document.getElementById("btnAddRange").onclick = () => { addFromRangeField(); };
+      document.getElementById("addRange").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") document.getElementById("btnAddRange").click();
+      });
+
+      document.getElementById("btnStart").onclick = async () => {
+        clearMsg();
+        const stem = (sel.selectedOptions[0] && sel.selectedOptions[0].dataset.stem) || sel.value.replace(/\.pdb$/i, "");
+        const body = {
+          pdb_stem: stem,
+          chain_id: document.getElementById("chainId").value.trim() || "A",
+          positions: [...selected].sort((a, b) => a - b),
+          config: collectConfig(),
+        };
+        try {
+          const r = await fetch("/api/run/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const j = await readJsonResponse(r);
+          if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+          showMsg("Started Nextflow → " + (j.result_name || j.result_dir) + " (pid " + j.pid + ")", true);
+          document.body.dataset.running = "1";
+          startPolling();
+          updateSelUI();
+        } catch (e) {
+          showMsg(String(e.message || e), false);
+        }
+      };
+
+      document.getElementById("btnStop").onclick = async () => {
+        clearMsg();
+        try {
+          const r = await fetch("/api/run/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          const j = await readJsonResponse(r);
+          if (j.error) throw new Error(j.error);
+          showMsg(j.stopped ? "Sent SIGTERM to pid " + j.pid : (j.reason || "Nothing to stop"), j.stopped);
+          pollStatus();
+        } catch (e) {
+          showMsg(String(e.message || e), false);
+        }
+      };
+
+      document.getElementById("btnOpenAnalysis").onclick = async () => {
+        clearMsg();
+        const btn = document.getElementById("btnOpenAnalysis");
+        btn.disabled = true;
+        showMsg("Building interactive analysis / refreshing hub…", true);
+        try {
+          const st = await readJsonResponse(await fetch("/api/run/status"));
+          const resultName =
+            (st.progress && st.progress.result_name) ||
+            (st.result_dir ? String(st.result_dir).split("/").pop() : null);
+          const body = {
+            prefer: "hub",
+            chain_id: document.getElementById("chainId").value.trim() || "A",
+          };
+          if (resultName) body.result_name = resultName;
+          const r = await fetch("/api/analysis/open", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const j = await readJsonResponse(r);
+          if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+          showMsg("Opening " + (j.open_url || j.hub_url) + "…", true);
+          // Same-tab switch to analysis overview (hub) on this launcher server.
+          window.location.href = j.open_url || j.hub_url || "/results/interactive_hub/";
+        } catch (e) {
+          showMsg(String(e.message || e), false);
+          btn.disabled = false;
+        }
+      };
+
+      renderProgress(stR);
+      if (stR.active) startPolling();
+      else startPolling(); // light poll so reconnecting UI sees late status
+      updateSelUI();
+    }
+
+    bootstrap().catch((e) => showMsg(String(e), false));
+  </script>
+</body>
+</html>

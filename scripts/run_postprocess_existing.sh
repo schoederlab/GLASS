@@ -8,6 +8,8 @@
 #
 # Usage:
 #   bash scripts/run_postprocess_existing.sh [--config /path/to/config.ini]
+#   GLASS_RESULTS_STAMP=YYYYMMDD_HHMMSS bash scripts/run_postprocess_existing.sh ...
+#   GLASS_RESULT_DIR=results/<pdb>_<glycan>_<stamp> bash scripts/run_postprocess_existing.sh ...
 #
 # Notes:
 # - This does NOT rerun Rosetta. It only uses existing outputs in results/.
@@ -78,21 +80,46 @@ if [[ "$initial_relax" == "true" ]]; then
   else
     workflow_stem="$pdb_name"
   fi
-  REL_PDB_PATH="results/${pdb_name}_${glycan_model}/initial_relax/${workflow_stem}.pdb"
 else
   workflow_stem="$pdb_name"
+fi
+
+# Resolve results dir: explicit path > stamp env > latest_run_stamp > legacy unstamped.
+_results_base="${pdb_name}_${glycan_model}"
+_ts_raw="$(read_ini_value "results_dir_timestamp" "$CONFIG_FILE")"
+_ts_raw_l="$(echo "${_ts_raw:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+if [[ -n "${GLASS_RESULT_DIR:-}" ]]; then
+  REL_RESULT_DIR="${GLASS_RESULT_DIR#/}"
+  REL_RESULT_DIR="${REL_RESULT_DIR#"$GLASS_ROOT/"}"
+elif [[ -n "${GLASS_RESULTS_STAMP:-}" ]]; then
+  REL_RESULT_DIR="results/${_results_base}_${GLASS_RESULTS_STAMP}"
+elif [[ -z "$_ts_raw_l" || "$_ts_raw_l" == "true" || "$_ts_raw_l" == "1" || "$_ts_raw_l" == "yes" || "$_ts_raw_l" == "on" ]]; then
+  _latest_stamp_file="$GLASS_ROOT/results/${_results_base}/.glass/latest_run_stamp"
+  if [[ -f "$_latest_stamp_file" ]]; then
+    _stamp="$(tr -d '[:space:]' < "$_latest_stamp_file")"
+    REL_RESULT_DIR="results/${_results_base}_${_stamp}"
+  else
+    REL_RESULT_DIR="results/${_results_base}"
+  fi
+else
+  REL_RESULT_DIR="results/${_results_base}"
+fi
+
+if [[ "$initial_relax" == "true" ]]; then
+  REL_PDB_PATH="${REL_RESULT_DIR}/initial_relax/${workflow_stem}.pdb"
+else
   REL_PDB_PATH="input_files/${pdb_name}.pdb"
 fi
 
-RESULT_DIR="$GLASS_ROOT/results/${pdb_name}_${glycan_model}"
+RESULT_DIR="$GLASS_ROOT/${REL_RESULT_DIR}"
 OUT_BY_POS="$RESULT_DIR/out_by_position"
 
 # IMPORTANT: scripts/run_analysis.sh expects paths RELATIVE to the repo root,
 # because it cd's into analysis/ and prefixes paths with ../.
-REL_RESULT_DIR="results/${pdb_name}_${glycan_model}"
 REL_OUT_BY_POS="${REL_RESULT_DIR}/out_by_position"
 REL_MERGED_SCOREFILE="${REL_RESULT_DIR}/${workflow_stem}.sc"
 REL_ANALYSIS_MARKER="${REL_RESULT_DIR}/.analysis_done_postprocess"
+echo "[GLASS] Postprocess results dir: ${REL_RESULT_DIR}"
 
 if [[ ! -d "$OUT_BY_POS" ]]; then
   echo "Error: No per-position folder found at: $OUT_BY_POS" >&2

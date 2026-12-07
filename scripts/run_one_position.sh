@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Run Rosetta glycan masking for a single position (one Snakemake job).
+# Run Rosetta glycan masking for a single position (Nextflow via run_glycan_masking.sh).
 # Usage: run_one_position.sh <pdb_path> <position_string> <enhanced> <glycan_model> <container> <job_output_dir> [batch_id] [batch_size] [total_nstruct]
-# Optional batch args (7,8,9): glycans / glycans_forced parallel mode — multiple jobs per position share one output dir,
+# Optional batch args (7,8,9): glycans parallel mode — multiple jobs per position share one output dir,
 #   one scorefile ({pdb}_position{id}.sc), -nstruct = chunk per job, MPWOD + stagger (see below).
-# no_glycans / no_glycans_forced: single job per position, never uses -multiple_processes_writing_to_one_directory.
+# no_glycans: single job per position, never uses -multiple_processes_writing_to_one_directory.
 # Output: <job_output_dir>/{pdb_name}_position{position_id}.sc
 # Reads nstruct and RMSD_filter from config.ini (unless overridden by batch args for chunk size).
 #
@@ -37,6 +37,62 @@ if [[ -z "$chain_id" ]]; then
     exit 1
 fi
 
+# Optional NAG pre-scan (glycans only).
+# nag_score_cutoff: bare number = max ΔE in REU; trailing % = max fraction worse than |E_WT|
+#   e.g. 5 → ΔE ≤ 5 REU; 5% → ΔE/|E_WT| < 0.05 (≈ 95% of WT score when E_WT < 0).
+# Always pass both %%nag_score_cutoff%% and %%nag_pct_cutoff%% (XML declares both).
+_ini_bool_true() {
+    local v
+    v="$(echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    [[ "$v" == "true" || "$v" == "1" || "$v" == "yes" || "$v" == "on" ]]
+}
+enable_pre_scan_raw=$(grep -m1 "^enable_pre_scan" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2- | sed 's/#.*$//' | tr -d '\r' || true)
+nag_score_cutoff_raw=$(grep -m1 "^nag_score_cutoff" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2- | sed 's/#.*$//' | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+nag_score_cutoff_raw="${nag_score_cutoff_raw:-0}"
+ENABLE_PRE_SCAN=0
+if _ini_bool_true "${enable_pre_scan_raw:-false}"; then
+    ENABLE_PRE_SCAN=1
+fi
+
+# Parse absolute vs percent cutoff.
+NAG_CUTOFF_MODE="abs"
+nag_score_cutoff="0"
+nag_pct_cutoff="1"
+_nag_trim="$(echo "$nag_score_cutoff_raw" | tr -d '[:space:]')"
+if [[ "$_nag_trim" == *% ]]; then
+    NAG_CUTOFF_MODE="pct"
+    _nag_pct_num="${_nag_trim%\%}"
+    if [[ ! "$_nag_pct_num" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        echo "Error: nag_score_cutoff percent must be numeric (got '${nag_score_cutoff_raw}')." >&2
+        exit 1
+    fi
+    # Percent gate uses SimpleMetricFilter comparison_type=lt; shell passes fraction (5% → 0.05).
+    nag_pct_cutoff="$(awk -v p="$_nag_pct_num" 'BEGIN { printf "%.10g", p / 100.0 }')"
+    nag_score_cutoff="999999"
+else
+    NAG_CUTOFF_MODE="abs"
+    if [[ ! "$_nag_trim" =~ ^-?[0-9]+([.][0-9]+)?$ ]]; then
+        echo "Error: nag_score_cutoff must be a number or percent (got '${nag_score_cutoff_raw}')." >&2
+        exit 1
+    fi
+    nag_score_cutoff="$_nag_trim"
+    nag_pct_cutoff="1"
+fi
+
+# GlycanTreeModeler sampler rounds (config; default 150 if missing/invalid).
+glycan_sampler_rounds_raw=$(grep -m1 "^glycan_sampler_rounds" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2- | sed 's/#.*$//' | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+glycan_sampler_rounds="${glycan_sampler_rounds_raw%% *}"
+if [[ ! "$glycan_sampler_rounds" =~ ^[1-9][0-9]*$ ]]; then
+    glycan_sampler_rounds="150"
+fi
+
+# Design of sequon X (N–X–S/T). Default false; true is untested in GLASS.
+design_x_raw=$(grep -m1 "^design_x_positions" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2- | sed 's/#.*$//' | tr -d '\r' || true)
+design_x_positions="false"
+if _ini_bool_true "${design_x_raw:-false}"; then
+    design_x_positions="true"
+fi
+
 pdb_path="$1"
 positions="$2"
 enhanced="$3"
@@ -46,6 +102,32 @@ job_output_dir="$6"
 batch_id="${7:-}"
 batch_size="${8:-}"
 total_nstruct="${9:-$nstruct}"
+
+# Post-NAG relax for pre-scan: local (neighborhood, default) or full (whole pose).
+nag_pre_scan_relax_raw=$(grep -m1 "^nag_pre_scan_relax" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2- | sed 's/#.*$//' | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+nag_pre_scan_relax="$(echo "${nag_pre_scan_relax_raw:-local}" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
+if [[ "$nag_pre_scan_relax" != "full" ]]; then
+    nag_pre_scan_relax="local"
+fi
+
+# Map glycan_model → Rosetta ParsedProtocol. Pre-scan keeps results dir naming (glycans) but
+# selects glycans_pre_scan[_pct][_full] inside Glycan_Masking.xml.
+rosetta_protocol="$glycan_model"
+if [[ "$ENABLE_PRE_SCAN" -eq 1 && "$glycan_model" == "glycans" ]]; then
+    if [[ "$NAG_CUTOFF_MODE" == "pct" ]]; then
+        if [[ "$nag_pre_scan_relax" == "full" ]]; then
+            rosetta_protocol="glycans_pre_scan_pct_full"
+        else
+            rosetta_protocol="glycans_pre_scan_pct"
+        fi
+    else
+        if [[ "$nag_pre_scan_relax" == "full" ]]; then
+            rosetta_protocol="glycans_pre_scan_full"
+        else
+            rosetta_protocol="glycans_pre_scan"
+        fi
+    fi
+fi
 
 # Derive PDB name from path for scorefile naming (e.g. input_files/Hk6a.pdb -> Hk6a)
 pdb_name=$(basename "$pdb_path" .pdb)
@@ -70,6 +152,13 @@ scorefile_name="${pdb_name}_position${position_id}.sc"
 scorefile_for_rosetta="${scorefile_name}"
 scorefile_path="${job_output_dir}/${scorefile_name}"
 
+# Decoy output: silent (default) | pdb
+decoy_output_raw=$(grep -m1 "^decoy_output" "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2- | sed 's/#.*$//' | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)
+decoy_output="$(echo "${decoy_output_raw:-silent}" | tr '[:upper:]' '[:lower:]' | awk '{print $1}')"
+if [[ "$decoy_output" != "pdb" ]]; then
+    decoy_output="silent"
+fi
+
 # Per-job chunk size when parallel; otherwise full nstruct.
 if [[ "$glycan_parallel" -eq 1 ]]; then
     start_index=$(( (batch_id - 1) * batch_size ))
@@ -82,8 +171,26 @@ if [[ "$glycan_parallel" -eq 1 ]]; then
     if [[ "$remaining" -lt "$batch_size" ]]; then
         effective_nstruct="$remaining"
     fi
+    silent_name="${pdb_name}_position${position_id}_batch${batch_id}.out"
 else
     effective_nstruct="$nstruct"
+    silent_name="${pdb_name}_position${position_id}.out"
+fi
+
+# Decoy output mode (config decoy_output):
+#   silent — binary silent only; no per-decoy PDBs (−out:pdb false). Extract later.
+#   pdb    — write all decoy PDBs directly (legacy; no silent file).
+_EXTRA_DECOY_OUT=()
+if [[ "$decoy_output" == "silent" ]]; then
+    _EXTRA_DECOY_OUT=(
+        -out:file:silent "$silent_name"
+        -out:file:silent_struct_type binary
+        -out:pdb false
+    )
+else
+    _EXTRA_DECOY_OUT=(
+        -out:pdb true
+    )
 fi
 
 if [[ "$positions" =~ , ]]; then
@@ -112,7 +219,7 @@ else
     LOG_FILE="${job_output_dir}/run.log"
 fi
 
-echo "Starting single-position run: positions=${positions} chain=${chain_id} rosetta_start=${start_qualified} -> $job_output_dir (scorefile=${scorefile_for_rosetta}, nstruct=$effective_nstruct, parallel=${glycan_parallel})"
+echo "Starting single-position run: positions=${positions} chain=${chain_id} rosetta_start=${start_qualified} -> $job_output_dir (scorefile=${scorefile_for_rosetta}, nstruct=$effective_nstruct, parallel=${glycan_parallel}, decoy_output=${decoy_output}, protocol=${rosetta_protocol}, enable_pre_scan=${ENABLE_PRE_SCAN}, nag_pre_scan_relax=${nag_pre_scan_relax}, nag_cutoff_mode=${NAG_CUTOFF_MODE}, nag_score_cutoff=${nag_score_cutoff}, nag_pct_cutoff=${nag_pct_cutoff}, glycan_sampler_rounds=${glycan_sampler_rounds})"
 
 # Debug toggle (easy to remove): set GLASS_MASKING_DEBUG=1 to print more info.
 GLASS_MASKING_DEBUG="${GLASS_MASKING_DEBUG:-0}"
@@ -150,12 +257,12 @@ if [[ "$glycan_parallel" -eq 1 ]] && [[ "${GLASS_PARALLEL_STAGGER_SECONDS}" =~ ^
     fi
 fi
 
-# MPWOD: only for glycans/glycans_forced parallel batches (multiple jobs sharing one scorefile/dir).
-# no_glycans/no_glycans_forced run as a single job per position — MPWOD must NOT be set, otherwise
+# MPWOD: only for glycans parallel batches (multiple jobs sharing one scorefile/dir).
+# no_glycans runs as a single job per position — MPWOD must NOT be set, otherwise
 # Rosetta skips writing the column-header row (assumes a sibling process wrote it) and the scorefile
 # ends up with only SEQUENCE/SCORE lines and data rows but no field-name header.
 _EXTRA_MPWOD=()
-if [[ "$glycan_model" == "glycans" || "$glycan_model" == "glycans_forced" ]] && [[ "$glycan_parallel" -eq 1 ]]; then
+if [[ "$glycan_model" == "glycans" ]] && [[ "$glycan_parallel" -eq 1 ]]; then
     if [[ "${GLASS_MASKING_MPWOD}" != "0" ]]; then
         _EXTRA_MPWOD=(-multiple_processes_writing_to_one_directory)
     fi
@@ -182,7 +289,7 @@ case "$container_backend" in
     apptainer run -B "$(pwd)":/workspace -W /workspace "$image" rosetta_scripts \
         -s "$pdb_path" \
         -parser:protocol "scripts/Glycan_Masking.xml" \
-        -parser:script_vars start="$start_qualified" enhanced="$enhanced" protocol="$glycan_model" rmsd_cutoff="$rmsd_filter" \
+        -parser:script_vars start="$start_qualified" enhanced="$enhanced" protocol="$rosetta_protocol" rmsd_cutoff="$rmsd_filter" nag_score_cutoff="$nag_score_cutoff" nag_pct_cutoff="$nag_pct_cutoff" glycan_sampler_rounds="$glycan_sampler_rounds" design_x_positions="$design_x_positions" \
         -out:suffix _"$suffix" \
         -scorefile "$scorefile_for_rosetta" \
         -out:path:all "$job_output_dir" \
@@ -193,6 +300,7 @@ case "$container_backend" in
         -ignore_zero_occupancy false \
         -include_sugars \
         -beta -ex1 -ex2 -use_input_sc \
+        "${_EXTRA_DECOY_OUT[@]}" \
         "${_EXTRA_MPWOD[@]}" \
         >> "$LOG_FILE" 2>&1
     rosetta_exit_code=$?
@@ -206,7 +314,7 @@ case "$container_backend" in
     docker run -u "$(id -u):$(id -g)" -v "$(pwd)":/workspace -w /workspace "$container" rosetta_scripts \
         -s "$pdb_path" \
         -parser:protocol "scripts/Glycan_Masking.xml" \
-        -parser:script_vars start="$start_qualified" enhanced="$enhanced" protocol="$glycan_model" rmsd_cutoff="$rmsd_filter" \
+        -parser:script_vars start="$start_qualified" enhanced="$enhanced" protocol="$rosetta_protocol" rmsd_cutoff="$rmsd_filter" nag_score_cutoff="$nag_score_cutoff" nag_pct_cutoff="$nag_pct_cutoff" glycan_sampler_rounds="$glycan_sampler_rounds" design_x_positions="$design_x_positions" \
         -out:suffix _"$suffix" \
         -scorefile "$scorefile_for_rosetta" \
         -out:path:all "$job_output_dir" \
@@ -217,6 +325,7 @@ case "$container_backend" in
         -ignore_zero_occupancy false \
         -include_sugars \
         -beta -ex1 -ex2 -use_input_sc \
+        "${_EXTRA_DECOY_OUT[@]}" \
         "${_EXTRA_MPWOD[@]}" \
         >> "$LOG_FILE" 2>&1
     rosetta_exit_code=$?
@@ -246,5 +355,5 @@ fi
 
 echo "Done: ${scorefile_path}"
 
-# Always exit 0 so Snakemake can continue; failures are represented by markers + empty placeholders.
+# Always exit 0 so Nextflow can continue sibling jobs; failures are placeholders + logs.
 exit 0

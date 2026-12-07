@@ -23,6 +23,11 @@
 #                                         If set, must match Nextflow: ^[a-z](?:[a-z\d]|[-_](?=[a-z\d])){0,79}$
 #   GLASS_NEXTFLOW_SKIP_ENV_SETUP=1     — skip auto-activation of venv (you pre-activated manually)
 #   GLASS_NEXTFLOW_SKIP_CONFIG_SNAPSHOT=1 — use live config.ini path for the whole run (not recommended)
+#   GLASS_RESULTS_STAMP=YYYYMMDD_HHMMSS — force/reuse results dir stamp (default: new stamp, or latest on -resume)
+#   GLASS_WATCH_PROGRESS=0              — disable auto progress sidecar (default: on)
+#   GLASS_WATCH_INTERVAL=2              — progress poll seconds (local ~2–5; HPC/NFS ~5–10)
+#   GLASS_WATCH_TTY=0|1                 — force TTY roster off/on (default: on for local if /dev/tty works;
+#                                         off for slurm so Nextflow batch logs stay clean)
 #
 
 #SBATCH --job-name=GLASS
@@ -107,36 +112,83 @@ export GLASS_LAUNCH_DIR="$REPO_ROOT"
 # -----------------------------------------------------------------------------
 # Freeze config for this run: all Nextflow tasks use a copy so edits to config/config.ini
 # after launch do not change glycan_model, nstruct, paths, etc. Snapshot lives under
-# results/<pdb_name>_<glycan_model>/.glass/run_config.ini (matches glass_config_json result_dir).
+# results/<pdb>_<glycan>[_<stamp>]/.glass/run_config.ini (matches glass_config_json result_dir).
 # With -resume, an existing snapshot is kept so params stay consistent with the prior session.
 # DEBUG: GLASS_NEXTFLOW_SKIP_CONFIG_SNAPSHOT=1 uses the original file path (unsafe if you edit mid-run).
 # -----------------------------------------------------------------------------
 _glass_ini_get() {
     local _key="$1" _file="$2"
-    grep -m1 -E "^${_key}[[:space:]]*=" "$_file" 2>/dev/null | cut -d'=' -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed 's/[[:space:]]*#.*$//'
+    # Always exit 0: missing keys must not trip set -e / pipefail (grep status 1).
+    grep -m1 -E "^${_key}[[:space:]]*=" "$_file" 2>/dev/null | cut -d'=' -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed 's/[[:space:]]*#.*$//' || true
+}
+
+_glass_ini_bool_true() {
+    local v
+    v="$(echo "$1" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    [[ "$v" == "true" || "$v" == "1" || "$v" == "yes" || "$v" == "on" ]]
 }
 
 CONFIG_PIPELINE_ABS="$GLASS_USER_CONFIG_ABS"
+GLASS_RESULTS_STAMP="${GLASS_RESULTS_STAMP:-}"
+_want_resume=0
+for _a in "${PASSTHRU_ARGS[@]+"${PASSTHRU_ARGS[@]}"}"; do
+    if [[ "$_a" == "-resume" ]]; then
+        _want_resume=1
+        break
+    fi
+done
+
+_snap_pdb="$(_glass_ini_get pdb_name "$GLASS_USER_CONFIG_ABS")"
+_snap_gly="$(_glass_ini_get glycan_model "$GLASS_USER_CONFIG_ABS")"
+[[ -z "${_snap_gly// }" ]] && _snap_gly="no_glycans"
+# Timestamps are always on (unique run folders). Optional escape hatch: results_dir_timestamp=false in config.
+_results_ts_raw="$(_glass_ini_get results_dir_timestamp "$GLASS_USER_CONFIG_ABS")"
+if [[ -n "${_results_ts_raw// }" ]] && ! _glass_ini_bool_true "$_results_ts_raw"; then
+    _use_results_stamp=0
+else
+    _use_results_stamp=1
+fi
+
+_results_base=""
+if [[ -n "${_snap_pdb// }" ]]; then
+    _results_base="${_snap_pdb}_${_snap_gly}"
+    _index_dir="${REPO_ROOT}/results/${_results_base}/.glass"
+    if [[ "$_use_results_stamp" -eq 1 ]]; then
+        if [[ -z "$GLASS_RESULTS_STAMP" ]]; then
+            if [[ "$_want_resume" -eq 1 ]] && [[ -f "${_index_dir}/latest_run_stamp" ]]; then
+                GLASS_RESULTS_STAMP="$(tr -d '[:space:]' < "${_index_dir}/latest_run_stamp")"
+            else
+                GLASS_RESULTS_STAMP="$(date +%Y%m%d_%H%M%S)"
+                # Avoid rare same-second collisions.
+                while [[ -d "${REPO_ROOT}/results/${_results_base}_${GLASS_RESULTS_STAMP}" ]]; do
+                    GLASS_RESULTS_STAMP="$(date +%Y%m%d_%H%M%S)_${RANDOM}"
+                done
+            fi
+        fi
+        _result_leaf="${_results_base}_${GLASS_RESULTS_STAMP}"
+    else
+        GLASS_RESULTS_STAMP=""
+        _result_leaf="${_results_base}"
+    fi
+    export GLASS_RESULTS_STAMP
+    echo "[GLASS] Results directory: results/${_result_leaf}"
+fi
+
 if [[ "${GLASS_NEXTFLOW_SKIP_CONFIG_SNAPSHOT:-0}" != "1" ]]; then
-    _snap_pdb="$(_glass_ini_get pdb_name "$GLASS_USER_CONFIG_ABS")"
-    _snap_gly="$(_glass_ini_get glycan_model "$GLASS_USER_CONFIG_ABS")"
-    [[ -z "${_snap_gly// }" ]] && _snap_gly="no_glycans"
     if [[ -n "${_snap_pdb// }" ]]; then
-        _snap_dir="${REPO_ROOT}/results/${_snap_pdb}_${_snap_gly}/.glass"
+        _snap_dir="${REPO_ROOT}/results/${_result_leaf}/.glass"
         CONFIG_SNAPSHOT="${_snap_dir}/run_config.ini"
         mkdir -p "$_snap_dir"
-        _want_resume=0
-        for _a in "${PASSTHRU_ARGS[@]+"${PASSTHRU_ARGS[@]}"}"; do
-            if [[ "$_a" == "-resume" ]]; then
-                _want_resume=1
-                break
-            fi
-        done
+        mkdir -p "$_index_dir"
         if [[ "$_want_resume" -eq 1 ]] && [[ -f "$CONFIG_SNAPSHOT" ]]; then
             [[ "${GLASS_NEXTFLOW_DEBUG:-0}" == "1" ]] && echo "[DEBUG] Using frozen config (resume): $CONFIG_SNAPSHOT" >&2
         else
             cp -f "$GLASS_USER_CONFIG_ABS" "$CONFIG_SNAPSHOT"
             [[ "${GLASS_NEXTFLOW_DEBUG:-0}" == "1" ]] && echo "[DEBUG] Wrote frozen config snapshot: $CONFIG_SNAPSHOT (source: $GLASS_USER_CONFIG_ABS)" >&2
+        fi
+        # Point -resume / postprocess at this run (even when resuming, keep pointer current).
+        if [[ "$_use_results_stamp" -eq 1 ]] && [[ -n "$GLASS_RESULTS_STAMP" ]]; then
+            printf '%s\n' "$GLASS_RESULTS_STAMP" > "${_index_dir}/latest_run_stamp"
         fi
         CONFIG_PIPELINE_ABS="$(realpath "$CONFIG_SNAPSHOT")"
     else
@@ -144,6 +196,11 @@ if [[ "${GLASS_NEXTFLOW_SKIP_CONFIG_SNAPSHOT:-0}" != "1" ]]; then
     fi
 else
     [[ "${GLASS_NEXTFLOW_DEBUG:-0}" == "1" ]] && echo "[DEBUG] GLASS_NEXTFLOW_SKIP_CONFIG_SNAPSHOT=1 — tasks read config from: $GLASS_USER_CONFIG_ABS" >&2
+    # Still export stamp for glass_config_json when snapshot is skipped.
+    if [[ -n "${_snap_pdb// }" ]] && [[ "$_use_results_stamp" -eq 1 ]] && [[ -n "$GLASS_RESULTS_STAMP" ]]; then
+        mkdir -p "${REPO_ROOT}/results/${_results_base}/.glass"
+        printf '%s\n' "$GLASS_RESULTS_STAMP" > "${REPO_ROOT}/results/${_results_base}/.glass/latest_run_stamp"
+    fi
 fi
 
 export GLASS_CONFIG_INI="$CONFIG_PIPELINE_ABS"
@@ -212,7 +269,15 @@ if [[ "${GLASS_NEXTFLOW_LOG_STDOUT:-0}" != "1" ]]; then
     exec > >(tee -a "$OUT_FILE") 2> >(tee -a "$ERR_FILE" >&2)
 fi
 
-trap '[[ -f "${PARAMS_JSON:-}" ]] && rm -f "$PARAMS_JSON"' EXIT
+WATCH_PID=""
+_glass_cleanup() {
+    if [[ -n "${WATCH_PID}" ]] && kill -0 "$WATCH_PID" 2>/dev/null; then
+        kill "$WATCH_PID" 2>/dev/null || true
+        wait "$WATCH_PID" 2>/dev/null || true
+    fi
+    [[ -f "${PARAMS_JSON:-}" ]] && rm -f "$PARAMS_JSON"
+}
+trap '_glass_cleanup' EXIT
 
 # -----------------------------------------------------------------------------
 # Generate Nextflow params JSON from config.ini
@@ -250,4 +315,54 @@ if [[ "${GLASS_NEXTFLOW_DEBUG:-0}" == "1" ]]; then
 fi
 
 cd "$REPO_ROOT"
-exec "${CMD[@]}" "${PASSTHRU_ARGS[@]+"${PASSTHRU_ARGS[@]}"}"
+
+# Progress sidecar: always writes results/<run>/.glass/progress.json when enabled.
+# TTY roster only when interactive /dev/tty is usable (local default on; slurm default off).
+# Disable entirely with GLASS_WATCH_PROGRESS=0. Attach later:
+#   ./scripts/glass_watch_rosetta_progress.sh results/<run> --attach
+if [[ "${GLASS_WATCH_PROGRESS:-1}" != "0" ]]; then
+    _watch_result_dir="$("$GLASS_PYTHON" -c "import json,sys; print(json.load(open(sys.argv[1]))['result_dir'])" "$PARAMS_JSON" 2>/dev/null || true)"
+    if [[ -n "${_watch_result_dir}" ]]; then
+        mkdir -p "${REPO_ROOT}/${_watch_result_dir}/out_by_position" \
+                 "${REPO_ROOT}/${_watch_result_dir}/.glass" 2>/dev/null || true
+        # Slurm default: JSON-only (avoids ANSI fights with Nextflow batch logs).
+        # Local default: also paint /dev/tty when present (works under tee via --display).
+        # Override with GLASS_WATCH_TTY=0|1.
+        _want_tty=0
+        if [[ "${GLASS_WATCH_TTY:-}" == "1" ]]; then
+            _want_tty=1
+        elif [[ "${GLASS_WATCH_TTY:-}" == "0" ]]; then
+            _want_tty=0
+        elif [[ "$MODE" != "slurm" ]]; then
+            _want_tty=1
+        fi
+        _use_tty=0
+        if [[ "$_want_tty" == "1" ]] && [[ -e /dev/tty ]] && [[ -r /dev/tty ]] && [[ -w /dev/tty ]]; then
+            _use_tty=1
+        fi
+        if [[ "$MODE" == "slurm" ]]; then
+            _watch_interval="${GLASS_WATCH_INTERVAL:-5}"
+        else
+            _watch_interval="${GLASS_WATCH_INTERVAL:-2}"
+        fi
+        _watch_cmd=(
+            "$GLASS_PYTHON" "$REPO_ROOT/scripts/glass_watch_rosetta_progress.py"
+            "${REPO_ROOT}/${_watch_result_dir}"
+            --interval "$_watch_interval"
+        )
+        if [[ "$_use_tty" == "1" ]]; then
+            >&2 echo "[GLASS] Live Rosetta progress → .glass/progress.json + /dev/tty (GLASS_WATCH_PROGRESS=0 to disable)"
+            _watch_cmd+=(--display /dev/tty)
+            "${_watch_cmd[@]}" </dev/null >/dev/null 2>/dev/null &
+        else
+            >&2 echo "[GLASS] Rosetta progress sidecar → ${_watch_result_dir}/.glass/progress.json (JSON-only; attach with --attach)"
+            _watch_cmd+=(--write-json-only)
+            "${_watch_cmd[@]}" </dev/null >/dev/null 2>/dev/null &
+        fi
+        WATCH_PID=$!
+    fi
+fi
+
+"${CMD[@]}" "${PASSTHRU_ARGS[@]+"${PASSTHRU_ARGS[@]}"}"
+_nf_rc=$?
+exit "$_nf_rc"

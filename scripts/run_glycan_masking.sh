@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run glycan masking for one position. Called by Snakemake rule glycan_masking.
+# Run glycan masking for one position. Called by Nextflow GLYCAN_MASKING_* processes.
 # Usage: run_glycan_masking.sh <position_id> <pdb> <config> <output_dir> [batch_id] [batch_size] [total_nstruct]
 # position_id is the position or filesystem-safe grouped id (e.g. 6 or 123_124); we pass value with comma for grouped.
 # Glycans parallel mode (batch_id, batch_size, total_nstruct): Nextflow launches ceil(nstruct/batch_size) workers

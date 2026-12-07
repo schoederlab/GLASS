@@ -17,7 +17,7 @@ Defaults (also shipped in `config/nextflow_slurm.ini`):
 |------------------|----------------|-----------------|
 | `nextflow_slurm_time_initial_relax`, `nextflow_slurm_memory_initial_relax` | `initial_relax_process_*` | **`rosetta_initial_relax`**: FastRelax replicate |
 | `nextflow_slurm_time_nogly`, `nextflow_slurm_memory_nogly` | `nogly_process_*` | **`rosetta_nogly`**: masking, `glycan_model = no_glycans` |
-| `nextflow_slurm_time_glycans`, `nextflow_slurm_memory_glycans` | `glycans_process_*` | **`rosetta_glycans`**: masking batches, `glycan_model = glycans` or `glycans_forced` |
+| `nextflow_slurm_time_glycans`, `nextflow_slurm_memory_glycans` | `glycans_process_*` | **`rosetta_glycans`**: masking batches, `glycan_model = glycans` |
 | `nextflow_slurm_time_light`, `nextflow_slurm_memory_light` | `light_process_*` | **`nf_light`**: prepare_positions, finalize, merges, analysis |
 
 **Fine-grained overrides** (one process type, or one site):
@@ -39,5 +39,16 @@ process {
 Process names match the `process NAME { ... }` blocks in `workflows/nextflow/main.nf` (e.g. `INITIAL_RELAX_REPLICATE`, `GLYCAN_MASKING_NOGLY`, `GLOBAL_MERGE`).
 
 2. Or edit **`slurm.config`** here for cluster-wide queue/account defaults (`clusterOptions`, `queue`).
+
+### Live progress on Slurm
+
+`./run_glass_nextflow.sh slurm` starts a **JSON-only** progress sidecar (no ANSI TTY) that writes `results/<run>/.glass/progress.json` on the shared filesystem. Watch from a login node or browser:
+
+```bash
+./scripts/glass_watch_rosetta_progress.sh results/<run> --attach
+# or open the run launcher / hub Live progress panel
+```
+
+Disable the sidecar with `GLASS_WATCH_PROGRESS=0`. Force a TTY roster with `GLASS_WATCH_TTY=1` (usually avoid under `sbatch`). Prefer `GLASS_WATCH_INTERVAL=5`–`10` on NFS.
 
 See the main [README](../../README.md) for the full table.

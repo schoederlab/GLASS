@@ -228,7 +228,7 @@ is_aromatic_residue_name() {
 #
 # Non-enhanced (basic sequon): N–X–S/T → three consecutive residues at offsets 0,1,2 from Asn.
 # Enhanced (basic_enhanced_n_sequon / FxNxT/S): five residues F–x–N–x–T/S at offsets −2..+2 from Asn
-# (matches analysis/data_processing.sequon_type_from_final_sequence 5-mer with N at index 2).
+# (matches analysis/data_processing.sequon_type_from_final_sequence: N at index 2, S/T at 4).
 #
 # DEBUG: GLASS_SEQUON_CYS_DEBUG=1 — print which residue in the window matched.
 glycan_sequon_start_conflicts_with_cysteine() {

@@ -70,18 +70,24 @@ class TestReadScorefileRobust:
 
 
 class TestSequonTypeFromFinalSequence:
-    """Tests for sequon_type_from_final_sequence (5-mer window + FxNxT when enhanced)."""
+    """Tests for sequon_type_from_final_sequence (Asn@2 / S|T@4; 5-mer or 7-mer)."""
 
     def test_five_mer_nxt(self):
         assert sequon_type_from_final_sequence("ABNCT", enhanced=False) == "NxT"
-        assert sequon_type_from_final_sequence("prefixABNCT", enhanced=False) == "NxT"
 
     def test_five_mer_nxs(self):
         assert sequon_type_from_final_sequence("ABNCS", enhanced=False) == "NxS"
 
+    def test_seven_mer_n_at_2_st_at_4(self):
+        # lower=2 upper=4: N-2,N-1,N,X,S/T,+1,+2 — S/T is not the last character
+        assert sequon_type_from_final_sequence("ABNCTXY", enhanced=False) == "NxT"
+        assert sequon_type_from_final_sequence("ABNCSAB", enhanced=False) == "NxS"
+        # Old last-5 heuristic would mis-read these as non-sequons / wrong S/T
+        assert sequon_type_from_final_sequence("XXABNCT", enhanced=False) is None
+
     def test_enhanced_requires_leading_f_in_window(self):
         assert sequon_type_from_final_sequence("FANST", enhanced=True) == "NxT"
-        assert sequon_type_from_final_sequence("xxFANST", enhanced=True) == "NxT"
+        assert sequon_type_from_final_sequence("FANSTAB", enhanced=True) == "NxT"
         assert sequon_type_from_final_sequence("GANST", enhanced=True) is None
 
     def test_short_sequence_legacy_no_enhanced(self):
@@ -98,20 +104,38 @@ class TestSequonTypeFromFinalSequence:
 class TestResolveGlycanEnergyColumns:
     """Tests for schema-aware glycan d_total_score column resolution."""
 
-    def test_prefers_total_score_filter_when_available(self):
+    def test_prefers_total_score_filter_as_already_delta(self):
+        # Matches historical post-column; value is already design−native (do not subtract native).
         df = pd.DataFrame(
             {
-                "native_total_energy": [1.0],
-                "total_score_filter": [2.0],
-                "final_total_energy": [3.0],
+                "native_total_energy": [-886.0],
+                "total_score_filter": [-6.0],
+                "nag_total_energy_design_total_energy": [6.4],
+                "r_total_energy_design_total_energy": [-6.0],
+                "final_total_energy": [-1000.0],
             }
         )
         processor = DataProcessor(debug=False)
-        pre_col, post_col = processor._resolve_glycan_energy_columns(df)
-        assert pre_col == "native_total_energy"
+        pre_col, post_col, already_delta = processor._resolve_glycan_energy_columns(df)
+        assert pre_col is None
         assert post_col == "total_score_filter"
+        assert already_delta is True
 
-    def test_falls_back_to_total_score_when_filter_missing(self):
+    def test_falls_back_to_r_design_when_filter_missing(self):
+        df = pd.DataFrame(
+            {
+                "native_total_energy": [-886.0],
+                "r_total_energy_design_total_energy": [-6.0],
+                "nag_total_energy_design_total_energy": [6.4],
+            }
+        )
+        processor = DataProcessor(debug=False)
+        pre_col, post_col, already_delta = processor._resolve_glycan_energy_columns(df)
+        assert pre_col is None
+        assert post_col == "r_total_energy_design_total_energy"
+        assert already_delta is True
+
+    def test_falls_back_to_absolute_post_minus_pre(self):
         df = pd.DataFrame(
             {
                 "native_total_energy": [1.0],
@@ -119,9 +143,10 @@ class TestResolveGlycanEnergyColumns:
             }
         )
         processor = DataProcessor(debug=False)
-        pre_col, post_col = processor._resolve_glycan_energy_columns(df)
+        pre_col, post_col, already_delta = processor._resolve_glycan_energy_columns(df)
         assert pre_col == "native_total_energy"
         assert post_col == "total_score"
+        assert already_delta is False
 
 
 class TestProcessGlycanDataGuards:

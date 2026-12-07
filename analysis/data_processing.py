@@ -113,9 +113,12 @@ def sequon_type_from_final_sequence(seq: str, enhanced: bool = False):
     """
     Classify introduced sequon as NxS or NxT from scorefile ``final_sequence``.
 
-    Prefer a **5-residue** window: indices 0–4 with **N at index 2** (middle) and **S or T at index 4**
-    (last). If ``len(seq) >= 5``, the **last five characters** are used as the window (motif reported
-    at the end of the string). When ``enhanced`` is True (FxNxT / ``enhanced_mode``), **index 0 must be F**.
+    Motif strings come from ``SequenceMetric`` on ``PrimarySequenceNeighborhood`` around the
+    design Asn (``Glycan_Masking.xml``: lower=2, upper=4 → 7-mer). Asn is always at **index 2**,
+    S/T at **index 4** (two residues after S/T may follow). Older 5-mer reports (upper=2) still
+    match the same Asn-relative indices.
+
+    When ``enhanced`` is True (FxNxT / ``enhanced_mode``), **index 0 must be F**.
 
     If ``len(seq) < 5``, falls back to legacy third + last residue (no F check).
 
@@ -126,11 +129,11 @@ def sequon_type_from_final_sequence(seq: str, enhanced: bool = False):
         return None
 
     if len(seq) >= 5:
-        w = seq[-5:]
-        if enhanced and w[0].upper() != "F":
+        # Asn-relative indices (lower=2 neighborhood): N at 2, S/T at 4 — not seq[-1].
+        if enhanced and seq[0].upper() != "F":
             return None
-        if w[2].upper() == "N" and w[-1].upper() in ("S", "T"):
-            return f"Nx{w[-1].upper()}"
+        if seq[2].upper() == "N" and seq[4].upper() in ("S", "T"):
+            return f"Nx{seq[4].upper()}"
         return None
 
     # Short sequences: legacy (no leading F required; enhanced cannot validate Fx without 5-mer)
@@ -159,19 +162,49 @@ class DataProcessor:
         self.debug = debug
         self.glycan_analyzer = GlycanAnalyzer(debug=debug)
 
-    def _resolve_glycan_energy_columns(self, df: pd.DataFrame) -> Tuple[str, str]:
+    def _resolve_glycan_energy_columns(self, df: pd.DataFrame) -> Tuple[Optional[str], str, bool]:
         """
-        Resolve pre/post energy column names used to compute d_total_score.
+        Resolve columns used to compute d_total_score.
 
-        Pre-energy is expected from native metrics; post-energy may come from
-        multiple score schemas depending on Rosetta protocol/version.
+        Returns:
+            (pre_col, post_col, already_delta)
+            - If already_delta is True, post_col is already (design − native) and must be
+              used as-is (do not subtract pre).
+            - If already_delta is False, d_total_score = post − pre (absolute energies).
+
+        GLASS Glycan_Masking.xml writes TotalEnergyMetric(total_energy_design) as
+        nag_*/r_*_design_total_energy and also reports that value via total_score_filter.
+        Those are already deltas vs store_native — subtracting native_total_energy again
+        incorrectly yields ~|E_native| (~800 REU) instead of ~0.
         """
-        pre_candidates = ("native_total_energy", "native_total_score")
+        # Prefer design-ΔE columns already relative to store_native.
+        # Historical analysis used total_score_filter as the "post" term; that filter has
+        # always reported TotalEnergyMetric(total_energy_design) (already design−native).
+        # Older code incorrectly did total_score_filter − native_total_energy (~|E_wt|).
+        # Correct reproduction of the intended older d_total_score is total_score_filter alone
+        # (≡ r_total_energy_design_total_energy when that column is written).
+        delta_candidates = (
+            "total_score_filter",  # legacy analysis post-column; already design ΔE
+            "r_total_energy_design_total_energy",
+            "dtotal_score",
+            "nag_total_energy_design_total_energy",  # NAG-stage design ΔE (different protocol stage)
+        )
+        delta_col = next((c for c in delta_candidates if c in df.columns), None)
+        if delta_col is not None:
+            if self.debug:
+                print(
+                    f"[DEBUG] d_total_score: using already-delta column {delta_col} "
+                    "(not subtracting native_total_energy)"
+                )
+            return None, delta_col, True
+
+        pre_candidates = ("native_total_energy", "native_total_score", "E_wt_absolute_total_score")
         post_candidates = (
-            "total_score_filter",   # preferred legacy glycan analysis column
-            "final_total_energy",   # simple metrics post-state
-            "r_total_energy",       # older/alternate post-state
-            "total_score",          # generic Rosetta score column fallback
+            "nag_total_energy",
+            "E_nag_absolute_total_score",
+            "final_total_energy",
+            "r_total_energy",
+            "total_score",
         )
 
         pre_col = next((c for c in pre_candidates if c in df.columns), None)
@@ -189,10 +222,10 @@ class DataProcessor:
             )
 
         if self.debug:
-            print(f"[DEBUG] d_total_score columns resolved: post={post_col}, pre={pre_col}")
+            print(f"[DEBUG] d_total_score columns resolved: post={post_col}, pre={pre_col} (absolute)")
 
-        return pre_col, post_col
-    
+        return pre_col, post_col, False
+
     def process_glycan_data(self, scorefile: str, construct: str, percentage_cutoff: float, 
                           ptm_cutoff: float, pdb_file: str, glycan_positions: List[int], 
                           motif: str, distance_cutoff: float = 5.0) -> Tuple[pd.DataFrame, List[int], List[int]]:
@@ -240,10 +273,16 @@ class DataProcessor:
                 "Please inspect per-position logs/scorefiles for failures."
             )
         
-        # Calculate delta total score (post - pre) with schema-aware column detection.
-        pre_col, post_col = self._resolve_glycan_energy_columns(df_glycan)
-        df_glycan['d_total_score'] = pd.to_numeric(df_glycan[post_col], errors='coerce') - \
-                                     pd.to_numeric(df_glycan[pre_col], errors='coerce')
+        # Calculate delta total score with schema-aware column detection.
+        # Design-ΔE columns (nag_/r_*_design_total_energy, total_score_filter) are already
+        # (design − native); only absolute pairs need post − pre.
+        pre_col, post_col, already_delta = self._resolve_glycan_energy_columns(df_glycan)
+        post_vals = pd.to_numeric(df_glycan[post_col], errors='coerce')
+        if already_delta:
+            df_glycan['d_total_score'] = post_vals
+        else:
+            pre_vals = pd.to_numeric(df_glycan[pre_col], errors='coerce')
+            df_glycan['d_total_score'] = post_vals - pre_vals
         df_glycan['new_desc'] = df_glycan['description'].str[:-5]
         df_glycan.dropna(inplace=True)
 

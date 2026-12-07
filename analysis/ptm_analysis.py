@@ -46,22 +46,15 @@ class PTMAnalyzer:
     
     def get_sequon_from_final_sequence(self, seq: str) -> Optional[str]:
         """
-        Returns the sequon from the final_sequence using the third and last amino acid
-        (N at position 3, S/T at last position) as NxT or NxS. If not a valid sequon, return None.
-        
-        Args:
-            seq (str): The final sequence string (modified sequence with introduced sequons)
-            
-        Returns:
-            Optional[str]: The sequon (e.g., "NxT", "NxS") or None if not valid
+        Returns the sequon from ``final_sequence`` as NxT or NxS.
+
+        Motif windows use Asn at index 2 and S/T at index 4 (``PrimarySequenceNeighborhood``
+        lower=2; 5-mer or 7-mer). Short legacy strings fall back to third + last residue.
         """
-        if not isinstance(seq, str) or len(seq) < 3:
-            return None
-        third = seq[2]
-        last = seq[-1]
-        if third.upper() == "N" and last.upper() in ["S", "T"]:
-            return f"Nx{last.upper()}"
-        return None
+        # Keep classification in sync with data_processing (7-mer safe).
+        from data_processing import sequon_type_from_final_sequence
+
+        return sequon_type_from_final_sequence(seq, enhanced=False)
     
     def detect_ptm_prediction_column(self, df: pd.DataFrame) -> str:
         """

@@ -42,6 +42,31 @@ count_pdbs_in_posdir() {
     find "$posdir" -maxdepth 1 -type f \( -iname '*.pdb' -o -iname '*.pdb.gz' \) 2>/dev/null | wc -l
 }
 
+# Count decoys in binary silent files (SCORE rows that are not the header).
+count_silent_in_posdir() {
+    local posdir="$1"
+    local f n=0 line
+    shopt -s nullglob
+    for f in "${posdir}"/*.out; do
+        [[ -f "$f" ]] || continue
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ "$line" == SCORE:* ]] || continue
+            # Skip SCORE header (has column name "description" as last token / "score" as first field)
+            if [[ "$line" == *" description" || "$line" == *"description" ]]; then
+                if [[ "$line" =~ [[:space:]]score[[:space:]] ]]; then
+                    continue
+                fi
+            fi
+            # Data rows: SCORE: <numeric> ...
+            if [[ "$line" =~ ^SCORE:[[:space:]]+-?[0-9] ]]; then
+                n=$((n + 1))
+            fi
+        done < "$f"
+    done
+    shopt -u nullglob
+    echo "$n"
+}
+
 # Expected structures from the Rosetta command line in run.log (-nstruct N). First "command:" line wins.
 expected_nstruct_from_log() {
     local logf="$1"
@@ -106,13 +131,41 @@ classify_any_parallel_log() {
     classify_run_log_when_no_output "$(primary_rosetta_log "$posdir")"
 }
 
+# True if SimpleMetricFilter named $2 failed in $1 (ParsedProtocol "reports failure" and/or Filter passed: 0).
+_filter_failed_in_log() {
+    local logf="$1"
+    local fname="$2"
+    grep -q "Filter ${fname} reports failure" "$logf" 2>/dev/null && return 0
+    # Fallback: filter block ended with Filter passed: 0 (SimpleMetricFilter).
+    awk -v f="$fname" '
+      $0 ~ "BEGIN FILTER " f { inblk=1; passed="" }
+      inblk && /Filter passed: 0/ { passed=0 }
+      inblk && /Filter passed: 1/ { passed=1 }
+      $0 ~ "END FILTER " f {
+        if (passed == 0) { found=1; exit }
+        inblk=0
+      }
+      END { exit !found }
+    ' "$logf" 2>/dev/null
+}
+
 # Log-based hints when NO usable PDB output (or as secondary detail). Do NOT match PTMPredictionTensorflowProtocol
 # alone — it appears in every successful PTM metric run.
+# Order follows Glycan_Masking.xml early-exit order: motif RMSD → NAG pre-scan → final score filters.
 classify_run_log_when_no_output() {
     local logf="$1"
     [[ -f "$logf" ]] || { echo "no_run_log"; return; }
     if grep -q "Filter RMSD_filter reports failure" "$logf" 2>/dev/null; then
         echo "failed_RMSD_filter"
+        return
+    fi
+    # NAG pre-scan (enable_pre_scan): percent gate or absolute ΔE REU gate.
+    if _filter_failed_in_log "$logf" "nag_pct_dE_over_abs_Ewt"; then
+        echo "failed_nag_pre_scan_pct"
+        return
+    fi
+    if _filter_failed_in_log "$logf" "nag_dE_REU_filter"; then
+        echo "failed_nag_pre_scan_reu"
         return
     fi
     if grep -q "total_score_filter" "$logf" 2>/dev/null && grep -q "reports failure" "$logf" 2>/dev/null; then
@@ -162,68 +215,81 @@ scorefile_summary() {
     echo "# GLASS Rosetta per-position run audit"
     echo "# generated: ${timestamp}"
     echo "# result_dir: ${OUT_DIR}"
-    echo "# Success is judged primarily by PDB output in out_by_position/<id>/ (not by noisy log substrings)."
+    echo "# Success is judged by structures on disk: PDBs and/or silent *.out decoys (not by noisy log substrings)."
     echo "#"
-    echo -e "position_id\tout_dir_exists\tpdb_count\tnstruct_expected\tcompleteness\trun_log_hint\tscorefile_status\tnote"
+    echo -e "position_id\tout_dir_exists\tpdb_count\tsilent_count\tnstruct_expected\tcompleteness\trun_log_hint\tscorefile_status\tnote"
     while IFS= read -r pos_id || [[ -n "$pos_id" ]]; do
         pos_id="${pos_id//$'\r'/}"
         pos_id="$(echo "$pos_id" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         [[ -z "$pos_id" ]] && continue
         pdir="${OUT_DIR}/out_by_position/${pos_id}"
         if [[ ! -d "$pdir" ]]; then
-            echo -e "${pos_id}\tno\t0\t-\t-\t-\tmissing_out_by_position_dir\tno output directory — task may not have run"
+            echo -e "${pos_id}\tno\t0\t0\t-\t-\t-\tmissing_out_by_position_dir\tno output directory — task may not have run"
             continue
         fi
         logf="$(primary_rosetta_log "$pdir")"
         pdb_n="$(count_pdbs_in_posdir "$pdir")"
+        silent_n="$(count_silent_in_posdir "$pdir")"
+        # Prefer silent decoy count when present (silent-first mode); else PDBs.
+        struct_n="$pdb_n"
+        if [[ "$silent_n" -gt "$struct_n" ]]; then
+            struct_n="$silent_n"
+        fi
         n_exp="$(expected_nstruct_from_posdir "$pdir")"
         completeness="-"
         hint="-"
         note=""
 
-        if [[ "$pdb_n" -gt 0 ]]; then
+        if [[ "$struct_n" -gt 0 ]]; then
             hint="completed_structures_on_disk"
+            kind="pdb"
+            [[ "$silent_n" -gt 0 && "$pdb_n" -eq 0 ]] && kind="silent"
+            [[ "$silent_n" -gt 0 && "$pdb_n" -gt 0 ]] && kind="silent+pdb"
             if [[ -n "$n_exp" && "$n_exp" =~ ^[0-9]+$ ]]; then
-                if [[ "$pdb_n" -eq "$n_exp" ]]; then
-                    completeness="full (${pdb_n}/${n_exp} pdb match -nstruct)"
-                    note="PDB count matches -nstruct for this run."
-                elif [[ "$pdb_n" -lt "$n_exp" ]]; then
-                    completeness="partial (${pdb_n}/${n_exp} pdb vs -nstruct)"
-                    note="Fewer PDB files than -nstruct; early stop or filters — check run.log / run_batch*.log if unexpected."
+                if [[ "$struct_n" -eq "$n_exp" ]]; then
+                    completeness="full (${struct_n}/${n_exp} ${kind} match -nstruct)"
+                    note="Structure count matches -nstruct for this run (${kind})."
+                elif [[ "$struct_n" -lt "$n_exp" ]]; then
+                    completeness="partial (${struct_n}/${n_exp} ${kind} vs -nstruct)"
+                    note="Fewer structures than -nstruct; early stop or filters — check run.log / run_batch*.log if unexpected."
                 else
-                    completeness="full+ (${pdb_n}/${n_exp} pdb, more than -nstruct)"
-                    note="At least as many PDBs as -nstruct; extra models may be from retries or naming."
+                    completeness="full+ (${struct_n}/${n_exp} ${kind}, more than -nstruct)"
+                    note="At least as many structures as -nstruct; extras may be retries or naming."
                 fi
             else
-                completeness="ok (${pdb_n} pdb file(s))"
-                note="PDB output present; could not parse -nstruct from run.log / run_batch*.log for full/partial count."
+                completeness="ok (${struct_n} ${kind})"
+                note="Structure output present; could not parse -nstruct from run.log / run_batch*.log."
             fi
         else
             hint="$(classify_any_parallel_log "$pdir")"
             completeness="none"
             if [[ "$hint" == "failed_RMSD_filter" ]]; then
-                note="No PDB in out dir; Rosetta reported RMSD_filter failure."
+                note="No structure output; Rosetta reported RMSD_filter failure."
+            elif [[ "$hint" == "failed_nag_pre_scan_pct" ]]; then
+                note="No structure output; NAG pre-scan percent gate failed ((E_nag-E_wt)/|E_wt| >= cutoff); skipped Man5."
+            elif [[ "$hint" == "failed_nag_pre_scan_reu" ]]; then
+                note="No structure output; NAG pre-scan absolute ΔE REU gate failed; skipped Man5."
             elif [[ "$hint" == "failed_total_score_or_delta_filter" ]]; then
-                note="No PDB in out dir; total_score / delta filter failure reported."
+                note="No structure output; total_score / delta filter failure reported."
             elif [[ "$hint" == "utility_exit_exception" ]]; then
-                note="No PDB in out dir; UtilityExitException in log."
+                note="No structure output; UtilityExitException in log."
             elif [[ "$hint" == "ptm_site_error_termini_or_connectivity" ]]; then
-                note="No PDB in out dir; PTM/modification site error in log."
+                note="No structure output; PTM/modification site error in log."
             elif [[ "$hint" == "job_failed_see_log" ]]; then
-                note="No PDB in out dir; job distributor reported failures."
+                note="No structure output; job distributor reported failures."
             else
-                note="No PDB in out dir; see run.log / run_batch*.log (hint: ${hint})."
+                note="No PDB/silent in out dir; see run.log / run_batch*.log (hint: ${hint})."
             fi
         fi
 
         scsum="$(scorefile_summary "$pdir")"
-        if [[ "$pdb_n" -gt 0 && "$scsum" == placeholder_only* ]]; then
-            note="${note} Scorefile is still a pipeline placeholder despite PDBs — unusual; check merge step."
+        if [[ "$struct_n" -gt 0 && "$scsum" == placeholder_only* ]]; then
+            note="${note} Scorefile is still a pipeline placeholder despite structures — unusual; check merge step."
         fi
 
         n_disp="-"
         [[ -n "$n_exp" ]] && n_disp="$n_exp"
-        echo -e "${pos_id}\tyes\t${pdb_n}\t${n_disp}\t${completeness}\t${hint}\t${scsum}\t${note}"
+        echo -e "${pos_id}\tyes\t${pdb_n}\t${silent_n}\t${n_disp}\t${completeness}\t${hint}\t${scsum}\t${note}"
     done < "$POS_FILE"
 } > "$REPORT"
 

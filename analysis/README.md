@@ -58,6 +58,46 @@ python main_analysis.py --mode no_glycans \
 - **Consensus Scoring**: Grouping and averaging of replicate data
 - **Publication-ready Plots**: High-quality plots with proper formatting
 
+## Interactive run launcher (additive)
+
+Localhost UI to pick residues in 3D, overlay a **session** `config.ini` (never writes `config/config.ini`), start full Nextflow, and poll per-position Rosetta stage progress.
+
+```bash
+./scripts/serve_run_launcher.sh
+# → http://127.0.0.1:8787/
+```
+
+Sessions: `results/_launcher_sessions/<stamp>/` (`session_config.ini`, `selection.json`, `run_meta.json`).
+Progress via `analysis/run_launcher/progress_api.py` (prefers `results/<run>/.glass/progress.json` from the JSON-only watch sidecar; falls back to live log parsing).
+
+Use **Open interactive analysis** in the launcher UI once analysis CSVs exist: builds the viewer if needed, refreshes the hub, and switches to `/results/interactive_hub/` on the same localhost server. Standalone hub/report scripts below remain available.
+
+DEBUG: `GLASS_LAUNCHER_DEBUG=1` · port: `--port 8787` or `GLASS_LAUNCHER_PORT`
+
+## Interactive HTML report (additive)
+
+Standalone viewer for an **existing** results run (does not change the analysis pipeline).
+
+```bash
+# Hub: one server, pick any results run in the browser
+./scripts/serve_interactive_hub.sh
+./scripts/serve_interactive_hub.sh --build-missing   # also create viewers that are missing
+# → http://127.0.0.1:8765/results/interactive_hub/
+
+# Single run only
+./scripts/serve_interactive_report.sh --latest
+./scripts/serve_interactive_report.sh results/<pdb>_<glycan>_<stamp>
+
+# Build only (no server)
+./scripts/build_interactive_report.sh --latest
+```
+
+Per-run output: `analysis_results/interactive/`. Hub: `results/interactive_hub/`.
+Includes Plotly scatter (PTM vs ΔE), position table, and 3Dmol.js view with PTM site coloring
+and toggles for modeled glycans (`Glc`/`Man`) when decoy PDBs are present.
+
+DEBUG: `GLASS_HTML_VIEW_DEBUG=1` · port: `--port 8765` or `GLASS_HTML_PORT`
+
 ## Running tests
 
 Unit tests live in `local_run/tests/` and use pytest. From `local_run`:

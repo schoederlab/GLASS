@@ -8,7 +8,8 @@
         	<True name="full_pose"/>
 
         	<Index name="select" resnums="%%start%%"/>
-        	<PrimarySequenceNeighborhood name="motif" selector="select" lower="2" upper="2"/>
+        	<!-- Motif report window: 2 before Asn + Asn + X + S/T + 2 after S/T (7-mer). -->
+        	<PrimarySequenceNeighborhood name="motif" selector="select" lower="2" upper="4"/>
 
         	# Select neighborhood of inserted motif by distance
         	 reverse selection
@@ -40,7 +41,15 @@
         	<RMSDMetric name="RMSD_motif" use_native="1" rmsd_type="rmsd_protein_bb_ca" residue_selector="combined"/>
         	
         	<PTMPredictionMetric name="glycosylation_prediction" residue_selector="select" modification="NlinkedGlycosylation" />
-      
+		<!--
+		  Percent pre-scan: (E_nag - E_wt) / |E_wt|.
+		  Both are absolute total_scores. Vars from filter reports (report_at_end=false).
+		  custom_type appears in the SimpleMetricFilter log line ("for dE_over_abs_Ewt_...").
+		-->
+		<CalculatorMetric name="nag_pct_ratio" custom_type="dE_over_abs_Ewt" equation="(e - n) / (ABS(n) + 1e-6)">
+			<Var name="e" reported="E_nag_absolute_total_score"/>
+			<Var name="n" reported="E_wt_absolute_total_score"/>
+		</CalculatorMetric>
 	</SIMPLE_METRICS>
 	<FILTERS>
 
@@ -49,10 +58,27 @@
         	<SimpleMetricFilter name="total_score_filter" metric="total_energy_design" cutoff="0" 
         		comparison_type="lt_or_eq" use_cached_data="True" cache_prefix="r_"/>
 		<Delta name="dtotal_score" reference_name="store_native" filter="total_score_filter"/>
+		<!-- Absolute REU mode: logs ΔE (E_nag - E_wt), not absolute scores. -->
+		<SimpleMetricFilter name="nag_dE_REU_filter" metric="total_energy_design" cutoff="%%nag_score_cutoff%%"
+			comparison_type="lt_or_eq" use_cached_data="True" cache_prefix="nag_"/>
+		<!--
+		  Percent mode log lines (filter names show up in BEGIN FILTER / Set filter value):
+		    E_nag_absolute_total_score = total_score after NAG + local relax
+		    E_wt_absolute_total_score  = total_score of input/WT (pre_metrics)
+		    nag_pct_dE_over_abs_Ewt    = (E_nag - E_wt) / |E_wt|  vs  nag_pct_cutoff
+		  confidence=0 on the two log filters = always continue after printing.
+		-->
+		<SimpleMetricFilter name="E_wt_absolute_total_score" metric="total_energy" cutoff="999999"
+			comparison_type="lt_or_eq" use_cached_data="True" cache_prefix="native_" confidence="0"/>
+		<SimpleMetricFilter name="E_nag_absolute_total_score" metric="total_energy" cutoff="999999"
+			comparison_type="lt_or_eq" use_cached_data="True" cache_prefix="nag_" confidence="0"/>
+		<SimpleMetricFilter name="nag_pct_dE_over_abs_Ewt" metric="nag_pct_ratio" cutoff="%%nag_pct_cutoff%%"
+			comparison_type="lt"/>
 	</FILTERS>
 	<MOVERS>
-        	# Insert the default sequon motif
-        	<CreateGlycanSequonMover name="motif_creator" basic_enhanced_n_sequon="%%enhanced%%" residue_selector="select" design_neighbors="False" scorefxn="beta"/>
+        	# Insert the default sequon motif.
+        	# design_x_positions: config design_x_positions (default false; designing X is untested here).
+        	<CreateGlycanSequonMover name="motif_creator" basic_enhanced_n_sequon="%%enhanced%%" residue_selector="select" design_neighbors="False" design_x_positions="%%design_x_positions%%" scorefxn="beta"/>
         	# Run different metrics to add to the scorefile for later analysis
         	<RunSimpleMetrics name="pre_metrics" metrics="sasa,total_energy,sequence" prefix="native_"/>
         	<RunSimpleMetrics name="post_metrics" metrics="sasa,total_energy,total_energy_design,RMSD" prefix="r_"/>
@@ -60,6 +86,8 @@
         	<RunSimpleMetrics name="post_metrics2" metrics="sasa,total_energy,sequence,RMSD" prefix="final_"/>
         	<RunSimpleMetrics name="motif_RMSD2" metrics="RMSD_motif" prefix="post_"/>
 			<RunSimpleMetrics name="PTM_prediction" metrics="glycosylation_prediction" />
+			<!-- Post-NAG energies for enable_pre_scan gate (written to scorefile as nag_*). -->
+			<RunSimpleMetrics name="nag_metrics" metrics="total_energy,total_energy_design" prefix="nag_"/>
 
         	# Protein Relax
         	<FastRelax name="neighborhood_relax" scorefxn="beta" task_operations="restrict">
@@ -77,10 +105,35 @@
 			
 			# Model the glycan according to the mover used in the paper
         	<SimpleGlycosylateMover name="glycosylate" positions="%%start%%" glycosylation="man5" idealize_glycosylation="0" strip_existing="1"/>
+        	<!-- Single GlcNAc (N-linked) for optional early ΔE screen before Man5 + tree modeling.
+        	     Rosetta expects IUPAC (not PDB code NAG); matches the reducing-end sugar of man5. -->
+        	<SimpleGlycosylateMover name="glycosylate_nag" positions="%%start%%" glycosylation="b-D-GlcpNAc-" idealize_glycosylation="0" strip_existing="1"/>
         	<GlycanTreeModeler name="tree_modeler" quench_mode="false" rounds="1" layer_size="1"
          	   window_size="0" hybrid_protocol="1" shear="1" use_gaussian_sampling="1"
-          	   glycan_sampler_rounds="150"/>
+          	   glycan_sampler_rounds="%%glycan_sampler_rounds%%"/>
 
+			<!--
+			  Named stage wrappers for live progress (glass_watch_rosetta_progress):
+			  logs show BEGIN MOVER ParsedProtocol - stage_* …
+			-->
+			<ParsedProtocol name="stage_nag_attach">
+				<Add mover="glycosylate_nag"/>
+			</ParsedProtocol>
+			<ParsedProtocol name="stage_nag_local_relax">
+				<Add mover="neighborhood_relax"/>
+			</ParsedProtocol>
+			<ParsedProtocol name="stage_nag_full_relax">
+				<Add mover="full_relax"/>
+			</ParsedProtocol>
+			<ParsedProtocol name="stage_man5_glycosylate">
+				<Add mover="glycosylate"/>
+			</ParsedProtocol>
+			<ParsedProtocol name="stage_glycan_tree_modeler">
+				<Add mover="tree_modeler"/>
+			</ParsedProtocol>
+			<ParsedProtocol name="stage_full_relax_final">
+				<Add mover="full_relax"/>
+			</ParsedProtocol>
 
 			<ParsedProtocol name="glycans" >
            		<Add mover="pre_metrics"/>
@@ -92,36 +145,21 @@
 				<Add mover="motif_RMSD"/>
 				<Add filter="RMSD_filter"/>
 				<Add mover="PTM_prediction"/>
-        		<Add mover="glycosylate"/>
-        		<Add mover="tree_modeler"/>
-				<Add mover="full_relax"/>
+        		<Add mover="stage_man5_glycosylate"/>
+        		<Add mover="stage_glycan_tree_modeler"/>
+				<Add mover="stage_full_relax_final"/>
 				<Add filter="total_score_filter"/>
 				<Add filter="RMSD_filter"/>
 				<Add mover="post_metrics2"/>
 				<Add mover="motif_RMSD2"/>
         	</ParsedProtocol>
 
-			<!-- Same steps as glycans; distinct protocol name for results/..._glycans_forced/ only. -->
-			<ParsedProtocol name="glycans_forced" >
-           		<Add mover="pre_metrics"/>
-        		<Add mover="store_if"/>
-        		<Add mover="save_native"/>
-       			<Add mover="motif_creator"/>
-        		<Add mover ="neighborhood_relax"/>
-        		<Add mover="post_metrics"/>
-				<Add mover="motif_RMSD"/>
-				<Add filter="RMSD_filter"/>
-				<Add mover="PTM_prediction"/>
-        		<Add mover="glycosylate"/>
-        		<Add mover="tree_modeler"/>
-				<Add mover="full_relax"/>
-				<Add filter="total_score_filter"/>
-				<Add filter="RMSD_filter"/>
-				<Add mover="post_metrics2"/>
-				<Add mover="motif_RMSD2"/>
-        	</ParsedProtocol>
-
-			<ParsedProtocol name="no_glycans" >
+			<!--
+			  enable_pre_scan + absolute nag_score_cutoff (e.g. 5): ΔE REU gate via nag_dE_REU_filter.
+			  Failures skip Man5 + GlycanTreeModeler; passers strip NAG (strip_existing) then Man5.
+			  Post-NAG relax: neighborhood_relax (local ~10 Å; default). *_full uses whole-pose full_relax.
+			-->
+			<ParsedProtocol name="glycans_pre_scan" >
            		<Add mover="pre_metrics"/>
         		<Add mover="store_if"/>
         		<Add mover="save_native"/>
@@ -131,15 +169,98 @@
 				<Add mover="motif_RMSD"/>
 				<Add filter="RMSD_filter"/>
 				<Add mover="PTM_prediction"/>
-				<Add mover="full_relax"/>
+        		<Add mover="stage_nag_attach"/>
+				<Add mover="stage_nag_local_relax"/>
+				<Add mover="nag_metrics"/>
+				<Add filter="nag_dE_REU_filter"/>
+        		<Add mover="stage_man5_glycosylate"/>
+        		<Add mover="stage_glycan_tree_modeler"/>
+				<Add mover="stage_full_relax_final"/>
 				<Add filter="total_score_filter"/>
 				<Add filter="RMSD_filter"/>
 				<Add mover="post_metrics2"/>
 				<Add mover="motif_RMSD2"/>
         	</ParsedProtocol>
 
-			<!-- Same steps as no_glycans; distinct name so config glycan_model can use a separate results directory. -->
-			<ParsedProtocol name="no_glycans_forced" >
+			<ParsedProtocol name="glycans_pre_scan_full" >
+           		<Add mover="pre_metrics"/>
+        		<Add mover="store_if"/>
+        		<Add mover="save_native"/>
+       			<Add mover="motif_creator"/>
+        		<Add mover="neighborhood_relax"/>
+        		<Add mover="post_metrics"/>
+				<Add mover="motif_RMSD"/>
+				<Add filter="RMSD_filter"/>
+				<Add mover="PTM_prediction"/>
+        		<Add mover="stage_nag_attach"/>
+				<Add mover="stage_nag_full_relax"/>
+				<Add mover="nag_metrics"/>
+				<Add filter="nag_dE_REU_filter"/>
+        		<Add mover="stage_man5_glycosylate"/>
+        		<Add mover="stage_glycan_tree_modeler"/>
+				<Add mover="stage_full_relax_final"/>
+				<Add filter="total_score_filter"/>
+				<Add filter="RMSD_filter"/>
+				<Add mover="post_metrics2"/>
+				<Add mover="motif_RMSD2"/>
+        	</ParsedProtocol>
+
+			<!--
+			  enable_pre_scan + percent nag_score_cutoff (e.g. 5%):
+			  Log absolute E_nag and E_wt, then SimpleMetricFilter on (E_nag-E_wt)/|E_wt|
+			  (RMSD-style value vs cutoff). Same Man5 path on pass.
+			-->
+			<ParsedProtocol name="glycans_pre_scan_pct" >
+           		<Add mover="pre_metrics"/>
+        		<Add mover="store_if"/>
+        		<Add mover="save_native"/>
+       			<Add mover="motif_creator"/>
+        		<Add mover="neighborhood_relax"/>
+        		<Add mover="post_metrics"/>
+				<Add mover="motif_RMSD"/>
+				<Add filter="RMSD_filter"/>
+				<Add mover="PTM_prediction"/>
+        		<Add mover="stage_nag_attach"/>
+				<Add mover="stage_nag_local_relax"/>
+				<Add mover="nag_metrics"/>
+				<Add filter="E_nag_absolute_total_score" report_at_end="false"/>
+				<Add filter="E_wt_absolute_total_score" report_at_end="false"/>
+				<Add filter="nag_pct_dE_over_abs_Ewt"/>
+        		<Add mover="stage_man5_glycosylate"/>
+        		<Add mover="stage_glycan_tree_modeler"/>
+				<Add mover="stage_full_relax_final"/>
+				<Add filter="total_score_filter"/>
+				<Add filter="RMSD_filter"/>
+				<Add mover="post_metrics2"/>
+				<Add mover="motif_RMSD2"/>
+        	</ParsedProtocol>
+
+			<ParsedProtocol name="glycans_pre_scan_pct_full" >
+           		<Add mover="pre_metrics"/>
+        		<Add mover="store_if"/>
+        		<Add mover="save_native"/>
+       			<Add mover="motif_creator"/>
+        		<Add mover="neighborhood_relax"/>
+        		<Add mover="post_metrics"/>
+				<Add mover="motif_RMSD"/>
+				<Add filter="RMSD_filter"/>
+				<Add mover="PTM_prediction"/>
+        		<Add mover="stage_nag_attach"/>
+				<Add mover="stage_nag_full_relax"/>
+				<Add mover="nag_metrics"/>
+				<Add filter="E_nag_absolute_total_score" report_at_end="false"/>
+				<Add filter="E_wt_absolute_total_score" report_at_end="false"/>
+				<Add filter="nag_pct_dE_over_abs_Ewt"/>
+        		<Add mover="stage_man5_glycosylate"/>
+        		<Add mover="stage_glycan_tree_modeler"/>
+				<Add mover="stage_full_relax_final"/>
+				<Add filter="total_score_filter"/>
+				<Add filter="RMSD_filter"/>
+				<Add mover="post_metrics2"/>
+				<Add mover="motif_RMSD2"/>
+        	</ParsedProtocol>
+
+			<ParsedProtocol name="no_glycans" >
            		<Add mover="pre_metrics"/>
         		<Add mover="store_if"/>
         		<Add mover="save_native"/>
@@ -164,4 +285,3 @@
 
 	<OUTPUT scorefxn="beta"/>
 </ROSETTASCRIPTS>
-

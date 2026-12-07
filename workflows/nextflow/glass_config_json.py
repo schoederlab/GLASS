@@ -32,7 +32,8 @@ def main() -> None:
     config_ini_abs = os.path.abspath(config_ini)
     launch_dir = os.path.abspath(os.environ.get("GLASS_LAUNCH_DIR", os.getcwd()))
 
-    ini = configparser.ConfigParser()
+    # interpolation=None so values like nag_score_cutoff=5% are literal (not %-interpolation).
+    ini = configparser.ConfigParser(interpolation=None)
     ini.read(config_ini)
     section = "DEFAULT"
     if section not in ini:
@@ -51,7 +52,7 @@ def main() -> None:
             _sidecar_dir = os.path.dirname(os.path.abspath(_src))
         slurm_ini_path = os.path.join(_sidecar_dir, "nextflow_slurm.ini")
     slurm_ini_path = os.path.abspath(slurm_ini_path)
-    ini_slurm = configparser.ConfigParser()
+    ini_slurm = configparser.ConfigParser(interpolation=None)
     slurm_sec = None
     if os.path.isfile(slurm_ini_path):
         ini_slurm.read(slurm_ini_path)
@@ -88,12 +89,51 @@ def main() -> None:
         debug = sec.get("snakemake_debug", "false").strip().lower() == "true"
 
     nstruct = int(sec.get("nstruct", "1").strip() or "1")
+
+    def _ini_bool(key: str, default: bool = False) -> bool:
+        raw = sec.get(key, "").strip().lower() if ini.has_option(section, key) else ""
+        if raw == "":
+            return default
+        return raw in ("1", "true", "yes", "on")
+
+    enable_pre_scan = _ini_bool("enable_pre_scan", False)
+    # Post-NAG pre-scan relax: local (neighborhood) or full (whole pose).
+    _npr = (
+        sec.get("nag_pre_scan_relax", "local").strip().lower()
+        if ini.has_option(section, "nag_pre_scan_relax")
+        else "local"
+    )
+    nag_pre_scan_relax = "full" if _npr == "full" else "local"
+    # Dual syntax: "5" → absolute REU; "5%" → percent worse than |E_WT|.
+    _nag_raw = sec.get("nag_score_cutoff", "0").strip() if ini.has_option(section, "nag_score_cutoff") else "0"
+    nag_cutoff_mode = "pct" if _nag_raw.endswith("%") else "abs"
+    nag_score_cutoff_raw = _nag_raw
+    try:
+        if nag_cutoff_mode == "pct":
+            nag_pct_cutoff = float(_nag_raw[:-1].strip() or "0") / 100.0
+            nag_score_cutoff = 999999.0
+        else:
+            nag_score_cutoff = float(_nag_raw or "0")
+            nag_pct_cutoff = 1.0
+    except ValueError:
+        nag_cutoff_mode = "abs"
+        nag_score_cutoff = 0.0
+        nag_pct_cutoff = 1.0
+        nag_score_cutoff_raw = "0"
     try:
         glycan_batch_size = int(sec.get("glycan_batch_size", "0").strip() or "0")
     except ValueError:
         glycan_batch_size = 0
     if glycan_batch_size < 1:
         glycan_batch_size = nstruct
+
+    # GlycanTreeModeler sampler rounds (XML %%glycan_sampler_rounds%%); historic default 150.
+    try:
+        glycan_sampler_rounds = int(sec.get("glycan_sampler_rounds", "150").strip() or "150")
+    except ValueError:
+        glycan_sampler_rounds = 150
+    if glycan_sampler_rounds < 1:
+        glycan_sampler_rounds = 150
 
     initial_relax = sec.get("initial_relax", "false").strip().lower() == "true"
     try:
@@ -119,7 +159,19 @@ def main() -> None:
         workflow_pdb_stem = pdb_name
 
     input_pdb_path = os.path.join("input_files", f"{pdb_name}.pdb")
-    result_dir = os.path.join("results", f"{pdb_name}_{glycan_model}")
+    # Unique per-run folder: results/<pdb>_<glycan>_<YYYYMMDD_HHMMSS>/ when enabled.
+    # Stamp comes from run_glass_nextflow.sh (GLASS_RESULTS_STAMP); generated here only as fallback.
+    use_results_stamp = _ini_bool("results_dir_timestamp", True)
+    results_stamp = os.environ.get("GLASS_RESULTS_STAMP", "").strip()
+    if use_results_stamp:
+        if not results_stamp:
+            from datetime import datetime
+
+            results_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        result_dir = os.path.join("results", f"{pdb_name}_{glycan_model}_{results_stamp}")
+    else:
+        results_stamp = ""
+        result_dir = os.path.join("results", f"{pdb_name}_{glycan_model}")
     if initial_relax:
         pdb_path = os.path.join(result_dir, "initial_relax", f"{workflow_pdb_stem}.pdb")
     else:
@@ -142,7 +194,7 @@ def main() -> None:
 
     n_batches = (
         max(1, ceil(nstruct / glycan_batch_size))
-        if glycan_model in ("glycans", "glycans_forced")
+        if glycan_model == "glycans"
         else 1
     )
 
@@ -173,6 +225,13 @@ def main() -> None:
         "workflow_pdb_stem": workflow_pdb_stem,
         "initial_relax_out_prefix": initial_relax_out_prefix,
         "glycan_model": glycan_model,
+        "enable_pre_scan": enable_pre_scan,
+        "nag_pre_scan_relax": nag_pre_scan_relax,
+        "nag_score_cutoff_raw": nag_score_cutoff_raw,
+        "nag_cutoff_mode": nag_cutoff_mode,
+        "nag_score_cutoff": nag_score_cutoff,
+        "nag_pct_cutoff": nag_pct_cutoff,
+        "glycan_sampler_rounds": glycan_sampler_rounds,
         "pdb_path": pdb_path,
         "pdb_path_abs": pdb_path_abs,
         "input_pdb_path": input_pdb_path,
@@ -186,6 +245,8 @@ def main() -> None:
         "n_batches": int(n_batches),
         "result_dir": result_dir,
         "result_dir_abs": result_dir_abs,
+        "results_dir_timestamp": use_results_stamp,
+        "results_stamp": results_stamp,
         "positions_dir": positions_dir,
         "positions_dir_abs": positions_dir_abs,
         "positions_list": positions_list,
@@ -215,7 +276,12 @@ def main() -> None:
         print(
             f"[DEBUG] glass_config_json: initial_relax={initial_relax} "
             f"workflow_pdb_stem={workflow_pdb_stem!r} "
-            f"glycan_model={glycan_model} n_batches={n_batches} "
+            f"glycan_model={glycan_model} enable_pre_scan={enable_pre_scan} "
+            f"nag_pre_scan_relax={nag_pre_scan_relax} "
+            f"nag_cutoff_mode={nag_cutoff_mode} nag_score_cutoff_raw={nag_score_cutoff_raw!r} "
+            f"glycan_sampler_rounds={glycan_sampler_rounds} "
+            f"result_dir={result_dir} results_stamp={results_stamp!r} "
+            f"n_batches={n_batches} "
             f"local_queue_size={local_queue_size} "
             f"ir={initial_relax_process_time}/{initial_relax_process_memory} "
             f"nogly={nogly_process_time}/{nogly_process_memory} "
