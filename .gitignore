@@ -1,67 +1,57 @@
 ############################################################
-# Global defaults: ignore everything by default
+# Allowlist gitignore — ignore everything, then opt in.
+# results/, logs/, .nextflow*, .venv, etc. stay out unless listed.
 ############################################################
+
 *
 */
 
 ############################################################
-# Allow this gitignore itself
+# Meta + root entrypoints / project metadata
 ############################################################
 !.gitignore
-
-############################################################
-# Allow main execution script and docs at repo root
-############################################################
 !README.md
 !run_glass_nextflow.sh
-!environments/
-!environments/**
+!setup.sh
+!install.sh
+!pyproject.toml
+!uv.lock
+!Github_Glass_theme.png
 
 ############################################################
-# Allow config, workflows, scripts, analysis, tests, input_files, requirements
+# Allowed source trees
 ############################################################
-!requirements/
-!requirements/**
-!config/
-!config/**
-!workflows/
-!workflows/**
-!scripts/
-!scripts/**
 !analysis/
 !analysis/**
-!tests/
-!tests/**
+!benchmarks/
+!benchmarks/**
+!config/
+!config/**
 !input_files/
 !input_files/**
+!requirements/
+!requirements/**
+!scripts/
+!scripts/**
+!tests/
+!tests/**
+!workflows/
+!workflows/**
 
 ############################################################
-# Allow any logo assets anywhere in the repo
+# Carve-outs inside allowed trees only
 ############################################################
-!**/*logo*
+# Benchmark outputs (keep the empty dir)
+benchmarks/artifacts/**
+!benchmarks/artifacts/.gitkeep
 
-############################################################
-# Re-ignore generated / runtime data at root
-############################################################
-results/
-.snakemake/
-.nextflow/
-.nextflow_work/
-logs/
-*out*
+# Python / local env noise
+**/__pycache__/
+**/*.py[cod]
+**/.venv*/
+**/venv/
+**/.pytest_cache/
 
-############################################################
-# Ignore virtual environments and common Python build artifacts
-############################################################
-.venv*/
-venv/*
-!venv/README.md
-__pycache__/
-*.py[cod]
-*.so
-*.dylib
-build/
-dist/
-*.egg-info/
+# Structures: only input PDBs may be tracked (decoys under analysis/ stay out)
 *.pdb
-!input_files/*.pdb
+!input_files/**/*.pdb
