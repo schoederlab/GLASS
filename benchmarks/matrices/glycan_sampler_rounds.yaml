@@ -1,0 +1,12 @@
+# Matrix A: GlycanTreeModeler sampler rounds (nstruct fixed at 1).
+group: glycan_sampler_rounds
+description: Sweep glycan_sampler_rounds; compare total + stage_glycan_tree_modeler script time.
+
+fixed:
+  nstruct: 1
+  enable_pre_scan: true
+  glycan_batch_size: 10
+
+sweep:
+  key: glycan_sampler_rounds
+  values: [10, 25, 50, 100, 150]

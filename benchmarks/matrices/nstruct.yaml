@@ -1,0 +1,12 @@
+# Matrix B: nstruct scaling (sampler rounds fixed).
+group: nstruct
+description: Sweep nstruct; aggregate sum of JobDistributor seconds as total script compute.
+
+fixed:
+  glycan_sampler_rounds: 25
+  enable_pre_scan: true
+  glycan_batch_size: 10
+
+sweep:
+  key: nstruct
+  values: [1, 5, 10, 25, 50]

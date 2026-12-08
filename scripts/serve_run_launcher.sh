@@ -80,6 +80,13 @@ pick_port() {
 }
 
 stop_existing_launcher "$PORT"
+# After SIGTERM the old process may still hold the socket briefly; wait until free.
+for _i in $(seq 1 50); do
+  if ! (echo >/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
 if ! PORT="$(pick_port "$PORT")"; then
   echo "Error: no free port in range ${GLASS_LAUNCHER_PORT:-8787}–$(( ${GLASS_LAUNCHER_PORT:-8787} + 20 ))." >&2
   exit 1
@@ -87,16 +94,49 @@ fi
 URL="http://127.0.0.1:${PORT}/"
 
 echo
-echo "GLASS run launcher: $URL"
+echo "Starting GLASS run launcher on $URL"
 echo "Session overlays: results/_launcher_sessions/"
 echo "Ctrl+C stops the server only (use Stop in the UI to terminate Nextflow)."
 echo
 
-if command -v xdg-open >/dev/null 2>&1; then
-  (sleep 0.4 && xdg-open "$URL" >/dev/null 2>&1) &
-elif command -v open >/dev/null 2>&1; then
-  (sleep 0.4 && open "$URL" >/dev/null 2>&1) &
+cd "$ROOT"
+# Start server in background so we can wait until it accepts connections before
+# opening a browser (avoids "unable to connect" from opening too early / bind race).
+python3 "$ROOT/analysis/run_launcher/server.py" --repo "$ROOT" --host 127.0.0.1 --port "$PORT" &
+SERVER_PID=$!
+cleanup() {
+  if kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup INT TERM
+
+ready=0
+for _i in $(seq 1 50); do
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "Error: launcher server exited before becoming ready (pid $SERVER_PID)." >&2
+    wait "$SERVER_PID" 2>/dev/null || true
+    exit 1
+  fi
+  if (echo >/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.1
+done
+if [[ "$ready" -ne 1 ]]; then
+  echo "Error: launcher did not accept connections on $URL within 5s." >&2
+  cleanup
+  exit 1
 fi
 
-cd "$ROOT"
-exec python3 "$ROOT/analysis/run_launcher/server.py" --repo "$ROOT" --host 127.0.0.1 --port "$PORT"
+echo "Ready: $URL"
+if command -v xdg-open >/dev/null 2>&1; then
+  (xdg-open "$URL" >/dev/null 2>&1) &
+elif command -v open >/dev/null 2>&1; then
+  (open "$URL" >/dev/null 2>&1) &
+fi
+
+wait "$SERVER_PID"
+trap - INT TERM

@@ -188,6 +188,9 @@ mkdir -p "$REL_RESULT_DIR"
 echo "[GLASS] Merging ${#valid_per_position_sc[@]} per-position scorefiles into: $GLASS_ROOT/$REL_MERGED_SCOREFILE" >&2
 python3 "scripts/merge_score_files.py" "$REL_MERGED_SCOREFILE" "${valid_per_position_sc[@]}"
 
+echo "[GLASS] Extracting best decoy PDBs from silent (if configured)…" >&2
+bash "scripts/nextflow_extract_improved_pdbs.sh" "$GLASS_ROOT" "$REL_RESULT_DIR" "$CONFIG_FILE"
+
 echo "[GLASS] Running analysis using merged scorefile." >&2
 bash "scripts/run_analysis.sh" "$CONFIG_FILE" "$REL_MERGED_SCOREFILE" "$REL_PDB_PATH" \
   "$workflow_stem" "$REL_ANALYSIS_MARKER" "$REL_RESULT_DIR"

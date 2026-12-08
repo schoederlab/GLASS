@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from build_interactive_report import build_report, prepare_logo
+from ini_utils import parse_ini
 
 DEBUG = os.environ.get("GLASS_HTML_VIEW_DEBUG", "").strip().lower() in (
     "1",
@@ -285,41 +286,53 @@ def render_hub(runs: List[Dict[str, Any]], logo_rel: Optional[str]) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>GLASS interactive — select results</title>
 <style>
+  /* Shared with interactive report: light lavender chrome + slate accent. */
   :root {{
-    --bg: #f4f6f8; --panel: #fff; --text: #1a1a1a; --muted: #5a6570;
-    --accent: #34495E; --border: #d0d7de; --ok: #2e7d4f; --warn: #9a6b00; --bad: #8a3030;
+    --bg: #f3f0f7; --panel: #ffffff; --text: #1f1a2b; --muted: #6b6280;
+    --accent: #34495E; --accent-soft: #805080; --border: #d8d0e0;
+    --chrome: #f7f4fb; --ok: #2e7d4f; --warn: #9a6b00; --bad: #8a3030;
+    --wt: #DC143C; --intro: #34495E;
   }}
   * {{ box-sizing: border-box; }}
   body {{
-    margin: 0; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
-    background: var(--bg); color: var(--text);
+    margin: 0;
+    font-family: "IBM Plex Sans", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    background:
+      radial-gradient(900px 420px at 8% -8%, rgba(176, 143, 208, 0.16), transparent 55%),
+      radial-gradient(700px 360px at 96% 0%, rgba(128, 80, 128, 0.10), transparent 50%),
+      var(--bg);
+    color: var(--text);
   }}
   header {{
     display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: center;
-    padding: 0.75rem 1.25rem; background: #fff; border-bottom: 1px solid var(--border);
+    padding: 0.75rem 1.25rem;
+    background: rgba(255, 255, 255, 0.92);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(8px);
   }}
   header .brand {{ display: inline-flex; align-items: center; gap: 0.75rem; }}
   header .logo {{ height: 44px; width: auto; display: block; }}
-  header h1 {{ margin: 0; font-size: 1.15rem; font-weight: 600; }}
+  header h1 {{ margin: 0; font-size: 1.15rem; font-weight: 600; letter-spacing: 0.01em; }}
   header .meta {{ color: var(--muted); font-size: 0.85rem; }}
   main {{ max-width: 960px; margin: 0 auto; padding: 1rem 1.25rem 2rem; }}
   .toolbar {{ display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 1rem; }}
   .toolbar input {{
     flex: 1; min-width: 14rem; padding: 0.5rem 0.65rem;
     border: 1px solid var(--border); border-radius: 6px; font-size: 0.95rem;
+    background: #fff; color: var(--text);
   }}
   .hint {{ color: var(--muted); font-size: 0.85rem; margin: 0 0 1rem; line-height: 1.4; }}
   .run {{
     display: block; text-decoration: none; color: inherit;
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
     padding: 0.85rem 1rem; margin-bottom: 0.65rem;
-    box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+    box-shadow: 0 1px 2px rgba(31, 26, 43, 0.05);
   }}
-  a.run:hover {{ border-color: var(--accent); box-shadow: 0 2px 8px rgba(52,73,94,0.12); }}
+  a.run:hover {{ border-color: var(--accent-soft); box-shadow: 0 2px 8px rgba(128, 80, 128, 0.14); }}
   .run.disabled {{ opacity: 0.75; }}
   .run h2 {{ margin: 0 0 0.35rem; font-size: 0.98rem; font-weight: 600; word-break: break-all; }}
   .run .row {{ display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; font-size: 0.8rem; color: var(--muted); }}
-  .badge {{ display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; background: #e8eef3; font-size: 0.72rem; }}
+  .badge {{ display: inline-block; padding: 0.1rem 0.45rem; border-radius: 4px; background: #ebe4f2; font-size: 0.72rem; }}
   .badge.ok {{ background: #d8f0e2; color: var(--ok); }}
   .badge.warn {{ background: #fff0cc; color: var(--warn); }}
   .badge.bad {{ background: #f5dede; color: var(--bad); }}
@@ -445,12 +458,10 @@ def main() -> int:
     args = ap.parse_args()
 
     chain = args.chain_id.strip() or "A"
-    cfg = args.repo / "config" / "config.ini"
-    if cfg.is_file() and args.chain_id == "A":
-        for line in cfg.read_text().splitlines():
-            if line.strip().startswith("chain_id"):
-                chain = line.split("=", 1)[-1].split("#")[0].strip() or "A"
-                break
+    cfg_path = args.repo / "config" / "config.ini"
+    # Default CLI flag is "A"; only then fall back to config.ini chain_id.
+    if cfg_path.is_file() and args.chain_id == "A":
+        chain = (parse_ini(cfg_path).get("chain_id") or "A").strip() or "A"
 
     build_hub(repo=args.repo.resolve(), build_missing=args.build_missing, chain_id=chain)
     return 0

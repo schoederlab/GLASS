@@ -93,12 +93,43 @@ def progress_for_result_dir(
         cached.setdefault("result_dir", str(result_dir))
         cached.setdefault("result_name", result_dir.name)
         cached["source"] = "progress_json"
-        return cached
+        # Upgrade generic job_error → specific filter reason without waiting for
+        # the long-lived watch process to reload classify_log.
+        return _upgrade_generic_fail_reasons(result_dir, cached)
 
     _dbg("progress.json missing/stale — live snapshot")
     payload = _progress_from_live_snapshot(result_dir)
     payload["source"] = "live_snapshot"
     payload["updated_at"] = time.time()
+    return payload
+
+
+def _upgrade_generic_fail_reasons(
+    result_dir: Path, payload: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Reclassify rows stuck on job_error using current classify_log."""
+    rows = payload.get("positions") or []
+    stale = [
+        r
+        for r in rows
+        if r.get("failed") and str(r.get("fail_reason") or "") in ("job_error", "rmsd")
+    ]
+    if not stale:
+        return payload
+    _dbg(f"upgrading {len(stale)} generic fail_reason row(s) via live snapshot")
+    live = _progress_from_live_snapshot(result_dir)
+    by_pos = {str(r.get("position")): r for r in (live.get("positions") or [])}
+    keys = ("stage", "label", "failed", "fail_reason", "status", "frac")
+    for row in rows:
+        live_row = by_pos.get(str(row.get("position")))
+        if not live_row:
+            continue
+        if str(row.get("fail_reason") or "") not in ("job_error", "rmsd"):
+            continue
+        for k in keys:
+            if k in live_row:
+                row[k] = live_row[k]
+    payload["source"] = "progress_json+fail_upgrade"
     return payload
 
 

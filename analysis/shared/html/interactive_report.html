@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>GLASS interactive — __RUN__</title>
+<link rel="stylesheet" href="css/interactive_report.css"/>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js"></script>
+<script src="js/glass_3dmol.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img id="logoImg" src="assets/logo.png" alt="GLASS" hidden/>
+    <h1>GLASS interactive analysis</h1>
+  </div>
+  <a class="meta" href="../../../interactive_hub/" style="text-decoration:none; color:var(--accent);">← All results</a>
+  <span class="meta">__RUN__ · chain __CHAIN__ · __MOTIF__</span>
+  <span class="meta" id="status">Loading…</span>
+</header>
+<main>
+  <section class="panel">
+    <h2>Scatter · PTM vs dtotal_score</h2>
+    <div id="plot"></div>
+  </section>
+  <section class="panel">
+    <h2>Structure</h2>
+    <div id="viewer">
+      <div id="viewerCanvas"></div>
+      <div id="ptmColorbar" aria-hidden="true">
+        <div class="label">PTM</div>
+        <div class="ramp" id="ptmColorbarRamp"></div>
+        <div class="ticks"><span>1</span><span>0.5</span><span>0</span></div>
+      </div>
+    </div>
+    <div class="controls">
+      <label><input type="checkbox" id="chkCartoon" checked/> Cartoon</label>
+      <label><input type="checkbox" id="chkAtoms"/> Atoms (sticks)</label>
+      <label><input type="checkbox" id="chkSurface"/> Surface</label>
+      <label title="When on: design-chain surface uses continuous PTMPredictionMetric colors; other chains stay chain-colored."><input type="checkbox" id="chkSurfacePtm"/> Color surface by PTM</label>
+      <label title="When on: color design-chain sequon sites by continuous PTMPredictionMetric (low→mid→high colorbar). Off: whole complex stays chain-colored."><input type="checkbox" id="chkPtmColor"/> Color design chain by PTM</label>
+      <label><input type="checkbox" id="chkShowSelectedGlycan" checked/> Glycan for selection</label>
+      <label title="Default off: only glycan + Asn sticks (decoy coordinates). On: also show that decoy’s protein cartoon."><input type="checkbox" id="chkDecoyBackbone"/> Show decoy backbone</label>
+      <label title="Rigidly fit the whole decoy onto the wild-type / pipeline-start frame via site N/CA/C."><input type="checkbox" id="chkAlignDecoy" checked/> Align decoy to native</label>
+      <label title="When decoy backbone is shown, hide native instead of ghosting it"><input type="checkbox" id="chkHideNativeWithDecoy"/> Hide native with decoy</label>
+      <label title="Toggle viewer background between dark and white"><input type="checkbox" id="chkWhiteBg"/> White background</label>
+      <button type="button" id="btnResetView">Reset view</button>
+      <span id="selInfo" class="badge">none selected</span>
+    </div>
+  </section>
+  <section class="panel" style="grid-column: 1 / -1;">
+    <h2>Positions</h2>
+    <div class="controls" style="border-top:none; border-bottom:1px solid var(--border);">
+      <input id="filterText" type="search" placeholder="Filter positions / sequence…" style="flex:1; min-width:12rem; background:#fff; color:var(--text); border:1px solid var(--border); border-radius:4px; padding:0.35rem 0.5rem;"/>
+      <span>Glycan overlays:</span>
+      <div class="glycan-list" id="glycanToggles"></div>
+      <div class="score-filters">
+        <div class="group" title="Combine freely; empty min/max = no bound">
+          <strong style="font-size:0.72rem; color:var(--text);">Filters</strong>
+          <label><input type="checkbox" id="fltPtmPass"/> PTM ≥ cutoff</label>
+          <label><input type="checkbox" id="fltReuPass"/> ΔE ≤ cutoff</label>
+          <label><input type="checkbox" id="fltBothPass"/> Pass region (both)</label>
+          <span>PTM</span>
+          <input id="fltPtmMin" type="number" step="0.01" placeholder="min"/>
+          <span>–</span>
+          <input id="fltPtmMax" type="number" step="0.01" placeholder="max"/>
+          <span>ΔE</span>
+          <input id="fltReuMin" type="number" step="0.1" placeholder="min"/>
+          <span>–</span>
+          <input id="fltReuMax" type="number" step="0.1" placeholder="max"/>
+          <button type="button" id="btnClearFilters">Clear filters</button>
+        </div>
+        <div class="group">
+          <strong style="font-size:0.72rem; color:var(--text);">Sort</strong>
+          <button type="button" id="btnSortPtm" data-preset="ptm">Best PTM</button>
+          <button type="button" id="btnSortReu" data-preset="reu">Best ΔE</button>
+          <button type="button" id="btnSortBoth" data-preset="both">Best PTM + ΔE</button>
+          <button type="button" id="btnSortPos" data-preset="pos">By position</button>
+        </div>
+        <span id="filterCount"></span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table id="posTable">
+        <thead>
+          <tr>
+            <th data-key="position">Pos</th>
+            <th data-key="seq_before">Before</th>
+            <th data-key="seq_after">After</th>
+            <th data-key="ptm">PTM</th>
+            <th data-key="d_total_score">ΔE</th>
+            <th data-key="sequon_type">Sequon</th>
+            <th data-key="color">Class</th>
+            <th data-key="has_glycan">Glycan PDB</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+window.GLASS_HTML_VIEW_DEBUG = __DEBUG__;
+window.GLASS_REPORT = __GLASS_REPORT__;
+</script>
+<script src="js/interactive_report.js"></script>
+</body>
+</html>

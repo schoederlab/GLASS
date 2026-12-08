@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>GLASS Run Launcher</title>
   <script src="https://3Dmol.org/build/3Dmol-min.js"></script>
+  <!-- Shared Glass3D accents + 3Dmol helpers (same file as interactive analysis). -->
+  <script src="/static/glass_3dmol.js"></script>
+  <script src="/static/iface_model.js"></script>
   <style>
     :root {
       /* Test palette from Github_Glass_theme.png (lavender / mauve / rose) */
@@ -21,9 +24,10 @@
       --fail: #e07a8a;
       --wait: #7a7090;
       --run: #9d8abf;
-      /* Selection vs WT must stay clearly distinct in 3D + chips */
-      --sel: #f0c14d;
-      --wt: #c44dff;
+      /* Selection / WT / excluded — synced from Glass3D.accents() */
+      --sel: #8FA3B8;   /* design/selection — lifted #34495E for dark UI chrome */
+      --wt: #DC143C;    /* wild-type — exact CLI PlottingUtils.COLOR_WILDTYPE */
+      --excl: #E6B84D;  /* excluded — amber / caution (not slate, not WT crimson) */
     }
     * { box-sizing: border-box; }
     body {
@@ -118,6 +122,7 @@
     }
     .swatch.sel { background: var(--sel); }
     .swatch.wt { background: var(--wt); }
+    .swatch.excl { background: var(--excl); }
     select, input[type="text"], input[type="number"] {
       width: 100%;
       background: #161222;
@@ -171,6 +176,46 @@
       max-height: 140px;
       overflow: auto;
     }
+    .chip-list.sel-list {
+      max-height: 140px;
+      min-height: 1.6rem;
+      border: 1px dashed var(--sel);
+      border-radius: 4px;
+      padding: 0.35rem;
+      background: rgba(143, 163, 184, 0.10);
+    }
+    .chip-list.excl-list {
+      max-height: 110px;
+      min-height: 1.6rem;
+      border: 1px dashed var(--excl);
+      border-radius: 4px;
+      padding: 0.35rem;
+      background: rgba(230, 184, 77, 0.10);
+    }
+    .sel-block {
+      margin-top: 0.85rem;
+      padding: 0.55rem 0.55rem 0.45rem;
+      border: 1px solid rgba(143, 163, 184, 0.35);
+      border-radius: 6px;
+      background: rgba(143, 163, 184, 0.05);
+    }
+    .sel-block h2 {
+      margin: 0 0 0.45rem;
+      color: var(--sel);
+    }
+    .sel-block h2 .swatch { margin-left: 0.4rem; }
+    .excl-block {
+      margin-top: 0.85rem;
+      padding: 0.55rem 0.55rem 0.45rem;
+      border: 1px solid rgba(230, 184, 77, 0.35);
+      border-radius: 6px;
+      background: rgba(230, 184, 77, 0.05);
+    }
+    .excl-block h2 {
+      margin: 0 0 0.45rem;
+      color: var(--excl);
+    }
+    .excl-block h2 .swatch { margin-left: 0.4rem; }
     .chip {
       background: #2a2438;
       border: 1px solid var(--sel);
@@ -182,7 +227,12 @@
     }
     .chip.wt {
       border-color: var(--wt);
-      color: #e0b0ff;
+      color: var(--wt);
+    }
+    .chip.iface,
+    .chip.excl {
+      border-color: var(--excl);
+      color: var(--excl);
     }
     .chip:hover { background: #3a2f4a; }
     .status-line {
@@ -255,7 +305,89 @@
       margin: 0.1rem 0 0.25rem;
       line-height: 1.3;
     }
-    #advancedFields label { margin-top: 0.65rem; }
+    .cfg-field { margin-bottom: 0.35rem; }
+    .cfg-label-row {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      margin-top: 0.55rem;
+      margin-bottom: 0.15rem;
+    }
+    .cfg-label-row label {
+      margin: 0;
+      flex: 1;
+      min-width: 0;
+    }
+    .cfg-info {
+      flex: 0 0 auto;
+    }
+    .cfg-info-btn {
+      width: 1.15rem;
+      height: 1.15rem;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: #eef2f6;
+      color: var(--muted);
+      font-size: 0.68rem;
+      font-weight: 700;
+      font-style: italic;
+      font-family: Georgia, "Times New Roman", serif;
+      line-height: 1;
+      padding: 0;
+      cursor: help;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .cfg-info-btn:hover,
+    .cfg-info-btn:focus,
+    .cfg-info-btn[aria-expanded="true"] {
+      color: var(--accent);
+      border-color: var(--accent);
+      outline: none;
+    }
+    /* Fixed + JS-clamped so tips stay inside the viewport (left panel is narrow). */
+    .cfg-info-tip {
+      display: none;
+      position: fixed;
+      z-index: 1000;
+      width: min(20rem, calc(100vw - 1rem));
+      max-height: min(50vh, 18rem);
+      overflow: auto;
+      padding: 0.55rem 0.65rem;
+      background: #1b2430;
+      color: #f0f3f6;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      line-height: 1.4;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.25);
+      text-align: left;
+      white-space: normal;
+      pointer-events: auto;
+    }
+    .cfg-info-tip.is-open { display: block; }
+    .cfg-info-tip .tip-kicker {
+      font-size: 0.65rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #9aa7b8;
+      margin-bottom: 0.15rem;
+    }
+    .cfg-info-tip code {
+      font-size: 0.78rem;
+      color: #9fd0ff;
+      background: rgba(255,255,255,0.08);
+      padding: 0.1rem 0.3rem;
+      border-radius: 3px;
+      word-break: break-all;
+    }
+    .cfg-info-tip .tip-help {
+      margin-top: 0.45rem;
+      padding-top: 0.4rem;
+      border-top: 1px solid rgba(255,255,255,0.12);
+      color: #e4e9ef;
+    }
+    #advancedFields .cfg-label-row { margin-top: 0.65rem; }
     a.link { color: var(--accent); }
   </style>
 </head>
@@ -272,8 +404,13 @@
       <h2>Structure</h2>
       <label for="pdbSelect">PDB (input_files)</label>
       <select id="pdbSelect"></select>
-      <label for="chainId">Chain</label>
-      <input id="chainId" type="text" value="A" maxlength="4" />
+      <label for="chainId">Work chain</label>
+      <select id="chainId" title="Positions are taken from this chain; Rosetta still loads the full complex"></select>
+      <label class="check-row" for="showWorkChainOnly">
+        <input id="showWorkChainOnly" type="checkbox" />
+        Show work chain only
+      </label>
+      <p class="hint" style="margin-top:0.1rem">Rosetta always uses the full PDB. Chain picks which residues are candidates; toggle above only changes the 3D view.</p>
       <label class="check-row" for="showSurface">
         <input id="showSurface" type="checkbox" />
         Show molecular surface
@@ -284,35 +421,64 @@
       </label>
       <p class="hint">Click a residue in the 3D view to toggle selection. Cartoon is colored by chain; selected sites recolor; enable “Show atoms” for sticks.</p>
 
-      <h2 style="margin-top:1rem">Selection</h2>
-      <div class="btn-row" style="margin-top:0">
-        <button class="btn" id="btnSurface" type="button" title="Select surface layer residues">Surface</button>
-        <button class="btn" id="btnBoundary" type="button" title="Select boundary layer residues">Boundary</button>
-        <button class="btn" id="btnSurfBound" type="button" title="Select surface + boundary">Surf+bound</button>
+      <div class="sel-block" id="selPanel">
+        <h2>
+          Selection
+          <span class="swatch sel" title="Manual/layer = slate"></span>
+          <span class="swatch wt" title="WT = crimson"></span>
+        </h2>
+        <div class="btn-row" style="margin-top:0">
+          <button class="btn" id="btnSurface" type="button" title="Select surface layer residues">Surface</button>
+          <button class="btn" id="btnBoundary" type="button" title="Select boundary layer residues">Boundary</button>
+          <button class="btn" id="btnSurfBound" type="button" title="Select surface + boundary">Surf+bound</button>
+        </div>
+        <label class="check-row" for="selWildType" title="Native N–X–S/T Asn starts (classic + enhanced if enabled)">
+          <input id="selWildType" type="checkbox" />
+          Select wild-type sequons
+          <span class="swatch wt" title="WT = CLI crimson #DC143C"></span>
+        </label>
+        <p class="hint" style="margin-top:0.15rem">
+          <span class="swatch sel" title="Manual/layer"></span> manual/layer
+          ·
+          <span class="swatch wt" title="Wild-type"></span> wild-type
+        </p>
+        <div class="row">
+          <input id="addRange" type="text" placeholder="6,9,12 · 10-15 · or surface" autocomplete="off" />
+          <button class="btn" id="btnAddRange" type="button" style="flex:0;margin-top:0">Add</button>
+        </div>
+        <label class="check-row" for="showAtoms">
+          <input id="showAtoms" type="checkbox" />
+          Show atoms (sticks) for selected residues
+        </label>
+        <p class="hint">Slate = manual/layer (#34495E) · crimson = WT (#DC143C) · teal = work chain.</p>
+        <div class="chip-list sel-list" id="chipList" aria-label="Selected positions"></div>
+        <div class="btn-row">
+          <button class="btn" id="btnClear" type="button">Clear</button>
+          <span class="status-line" id="selCount">0 selected</span>
+        </div>
       </div>
-      <label class="check-row" for="selWildType" title="Native N–X–S/T Asn starts (classic + enhanced if enabled)">
-        <input id="selWildType" type="checkbox" />
-        Select wild-type sequons
-        <span class="swatch wt" title="WT = violet"></span>
-      </label>
-      <p class="hint" style="margin-top:0.15rem">
-        <span class="swatch sel" title="Manual/layer"></span> manual/layer
-        ·
-        <span class="swatch wt" title="Wild-type"></span> wild-type
-      </p>
-      <div class="row">
-        <input id="addRange" type="text" placeholder="6,9,12 · 10-15 · or surface" autocomplete="off" />
-        <button class="btn" id="btnAddRange" type="button" style="flex:0;margin-top:0">Add</button>
-      </div>
-      <label class="check-row" for="showAtoms">
-        <input id="showAtoms" type="checkbox" />
-        Show atoms (sticks) for selected residues
-      </label>
-      <p class="hint">Gold = manual/layer selection · violet = wild-type sequons. Layer keywords use <code>get_surface_residues</code>.</p>
-      <div class="chip-list" id="chipList"></div>
-      <div class="btn-row">
-        <button class="btn" id="btnClear" type="button">Clear</button>
-        <span class="status-line" id="selCount">0 selected</span>
+
+      <div class="excl-block" id="exclPanel">
+        <h2>
+          Excluded
+          <span class="swatch excl" title="Excluded = amber"></span>
+        </h2>
+        <label class="check-row" for="excludeInterface">
+          <input id="excludeInterface" type="checkbox" />
+          Exclude interface residues
+        </label>
+        <div id="ifacePartnersWrap" style="display:none">
+          <label for="ifacePartners">Partner chains</label>
+          <input id="ifacePartners" type="text" placeholder="auto: other chains" maxlength="32" autocomplete="off" />
+          <p class="hint" id="ifaceStatus" style="margin-top:0.1rem">
+            Marks interface sites in amber and drops them from the run list (wild-type sequons are always kept). Click an amber residue to re-include it.
+          </p>
+        </div>
+        <p class="hint" style="margin-top:0.25rem">
+          Amber = excluded (interface and/or <code>exclude_positions</code>). Click a chip or 3D site to re-include.
+        </p>
+        <div class="chip-list excl-list" id="exclChipList" aria-label="Excluded positions"></div>
+        <div class="status-line" id="exclCount" style="margin-top:0.25rem">0 excluded</div>
       </div>
 
       <details class="config" open>
@@ -365,32 +531,46 @@
     const selected = new Set();
     const wtSelected = new Set(); // subset of selected that are wild-type sequon Asn sites
     let knownWt = new Set(); // all WT Asn for current PDB/chain
+    // Interface exclude model (preview / overrides / userExcludes / partners).
+    const iface = {
+      enabled: false,
+      partners: "",
+      preview: new Set(),
+      overrides: new Set(), // non-WT selected despite preview
+      userExcludes: new Set(),
+      userOther: [],
+      fetchKey: null,
+      status: "idle",
+      error: null,
+    };
+    const ifaceCache = new Map(); // pdb|chain|partners → API payload
+    const wtCache = new Map();    // pdb|chain|enhanced → sequon payload
+    let ifaceFetchGen = 0;
+    let ifacePartnerTimer = null;
     let viewer = null;
     let pdbText = "";
+    // Shared with interactive analysis via analysis/shared/js/glass_3dmol.js
+    const G3 = window.Glass3D;
     let pollTimer = null;
-    let stageColors = {}; // position -> status (only while a run is active)
-
-    const STAGE_COLOR = {
-      waiting: "0x7a7090",
-      running: "0xb08fd0",
-      done: "0x6bcf9b",
-      failed: "0xe07a8a",
-    };
-
-    // Shared per-chain colors for cartoon + surface (no residue rainbow).
-    const CHAIN_PALETTE = [
-      "0x4C78A8", "0xF58518", "0x54A24B", "0xE45756",
-      "0x72B7B2", "0xB279A2", "0xFF9DA6", "0x9D755D",
-      "0xBAB0AC", "0xEECA3B",
-    ];
-    // Slightly darker variants for white background (less washed-out).
-    const CHAIN_PALETTE_LIGHT_BG = [
-      "0x2F5A8A", "0xC46800", "0x2F7A28", "0xC23030",
-      "0x2A7A75", "0x7A3A6A", "0xC84858", "0x6A4028",
-      "0x6A605C", "0xB89010",
-    ];
-    const SEL_COLOR = "0xf0c14d"; // manual / layer / surface picks (amber)
-    const WT_COLOR = "0xc44dff";  // wild-type sequon Asn (vivid purple)
+    function requireGlass3D() {
+      if (!G3 || typeof G3.accent0x !== "function") {
+        throw new Error(
+          "Glass3D failed to load (/static/glass_3dmol.js). Hard-refresh or restart the launcher."
+        );
+      }
+      return G3;
+    }
+    // CSS #rrggbb via accentHex — same format as cartoonColorForChain.
+    function WT_COLOR() { return requireGlass3D().accentHex("WT", isLightBg()); }
+    function SEL_COLOR() { return requireGlass3D().accentHex("SEL", isLightBg()); }
+    function EXCL_COLOR() { return requireGlass3D().accentHex("EXCL", isLightBg()); }
+    function syncAccentCssVars() {
+      requireGlass3D().syncAccentCssVars(document.documentElement, isLightBg(), {
+        WT: "--wt",
+        SEL: "--sel",
+        EXCL: "--excl",
+      });
+    }
     let modelChains = [];
 
     function showMsg(text, ok) {
@@ -444,7 +624,7 @@
     async function addLayerSelection(layer, { replace = false } = {}) {
       clearMsg();
       const stem = currentPdbStem();
-      const chain = document.getElementById("chainId").value.trim() || "A";
+      const chain = workChain();
       if (!stem) { showMsg("Pick a PDB first", false); return; }
       showMsg("Resolving " + layer + " residues…", true);
       try {
@@ -457,7 +637,25 @@
           wtSelected.clear();
           document.getElementById("selWildType").checked = false;
         }
-        for (const p of (j.positions || [])) selected.add(+p);
+        let nAdd = 0;
+        let nSkipIface = 0;
+        const dropIface = iface.enabled && iface.preview.size > 0;
+        for (const p of (j.positions || [])) {
+          const resi = +p;
+          // Interface drop never applies to wild-type sequons or manual overrides.
+          if (
+            dropIface &&
+            iface.preview.has(resi) &&
+            !knownWt.has(resi) &&
+            !iface.overrides.has(resi)
+          ) {
+            nSkipIface += 1;
+            continue;
+          }
+          selected.add(resi);
+          if (iface.preview.has(resi) && !knownWt.has(resi)) iface.overrides.add(resi);
+          nAdd += 1;
+        }
         // Keep WT coloring for any WT Asn that remain in the selection.
         for (const p of knownWt) {
           if (selected.has(p)) wtSelected.add(p);
@@ -465,7 +663,8 @@
         updateSelUI();
         refreshHighlight();
         showMsg(
-          (replace ? "Selected " : "Added ") + (j.n || 0) + " " + layer + " residue(s) on chain " + chain,
+          (replace ? "Selected " : "Added ") + nAdd + " " + layer + " residue(s) on chain " + chain +
+          (nSkipIface ? " (" + nSkipIface + " interface skipped)" : ""),
           true
         );
         dbg("layer", layer, j.positions);
@@ -477,11 +676,15 @@
     async function addFromRangeField() {
       const raw = document.getElementById("addRange").value;
       const { positions, layers } = parseRangeText(raw);
-      for (const p of positions) selected.add(p);
+      for (const p of positions) {
+        selected.add(+p);
+        if (knownWt.has(+p)) wtSelected.add(+p);
+      }
       for (const layer of layers) {
         await addLayerSelection(layer, { replace: false });
       }
       document.getElementById("addRange").value = "";
+      syncWtSelectedFromKnown();
       updateSelUI();
       refreshHighlight();
       if (!positions.length && !layers.length && raw.trim()) {
@@ -491,87 +694,394 @@
 
     function updateSelUI() {
       const chips = document.getElementById("chipList");
+      const exclChips = document.getElementById("exclChipList");
       chips.innerHTML = "";
+      if (exclChips) exclChips.innerHTML = "";
+
+      syncWtSelectedFromKnown();
       const sorted = [...selected].sort((a, b) => a - b);
       for (const p of sorted) {
         const c = document.createElement("span");
-        const isWt = wtSelected.has(p);
-        c.className = "chip" + (isWt ? " wt" : "");
-        c.textContent = String(p) + (isWt ? " WT" : "");
-        c.title = isWt ? "Wild-type sequon — click to remove" : "Remove";
+        const isWt = isWtRes(p);
+        const isIfaceOverride = isIfaceOverrideRes(p);
+        c.className = "chip" + (isWt ? " wt" : "") + (isIfaceOverride ? " iface" : "");
+        c.textContent =
+          String(p) + (isWt ? " WT" : "") + (isIfaceOverride ? " iface+" : "");
+        c.title = isIfaceOverride
+          ? "Interface override (normally excluded) — click to remove"
+          : isWt
+            ? "Wild-type sequon (kept even at interfaces) — click to remove from this run"
+            : "Remove";
         c.onclick = () => {
           selected.delete(p);
           wtSelected.delete(p);
-          updateSelUI();
-          refreshHighlight();
+          iface.overrides.delete(p);
+          if (!wtSelected.size) {
+            const el = document.getElementById("selWildType");
+            if (el) el.checked = false;
+          }
+          commitIfaceToDom();
         };
         chips.appendChild(c);
       }
+
+      const exclSorted = [...excludedResiduesSet()].sort((a, b) => a - b);
+      const EXCL_CHIP_CAP = 48;
+      if (exclChips) {
+        const show = exclSorted.slice(0, EXCL_CHIP_CAP);
+        for (const p of show) {
+          const c = document.createElement("span");
+          const fromUser = iface.userExcludes.has(p);
+          c.className = "chip excl";
+          c.textContent = String(p) + (fromUser ? " excl" : " iface");
+          c.title = fromUser
+            ? "Excluded via exclude_positions — click to re-include"
+            : "Interface-excluded — click to re-include (override)";
+          c.onclick = () => {
+            if (iface.userExcludes.has(p)) iface.userExcludes.delete(p);
+            selected.add(p);
+            if (knownWt.has(p)) wtSelected.add(p);
+            else if (iface.enabled && iface.preview.has(p)) iface.overrides.add(p);
+            commitIfaceToDom();
+          };
+          exclChips.appendChild(c);
+        }
+        if (exclSorted.length > EXCL_CHIP_CAP) {
+          const more = document.createElement("span");
+          more.className = "chip excl";
+          more.textContent = "…" + (exclSorted.length - EXCL_CHIP_CAP) + " more";
+          more.title = "Additional excluded sites are shown in amber in the 3D view";
+          exclChips.appendChild(more);
+        }
+      }
+      const exclCountEl = document.getElementById("exclCount");
+      if (exclCountEl) {
+        const nUser = [...iface.userExcludes].filter((p) => !selected.has(p)).length;
+        const nIfaceEx = exclSorted.filter((p) => !iface.userExcludes.has(p)).length;
+        exclCountEl.textContent =
+          exclSorted.length + " excluded" +
+          (nIfaceEx ? " (" + nIfaceEx + " interface)" : "") +
+          (nUser ? " (" + nUser + " numeric)" : "");
+      }
+
       const nWt = sorted.filter((p) => wtSelected.has(p)).length;
+      const nIface = sorted.filter((p) => isIfaceOverrideRes(p)).length;
       document.getElementById("selCount").textContent =
-        sorted.length + " selected" + (nWt ? " (" + nWt + " WT)" : "");
+        sorted.length + " selected" +
+        (nWt ? " (" + nWt + " WT)" : "") +
+        (nIface ? " (" + nIface + " iface override)" : "");
       const running = document.body.dataset.running === "1";
       document.getElementById("btnStart").disabled = sorted.length < 1 || running;
     }
 
     function discoverChains() {
-      const seen = new Set();
-      try {
-        const atoms = viewer.selectedAtoms({}) || [];
-        for (const a of atoms) {
-          if (a.chain != null && a.chain !== "") seen.add(String(a.chain));
-        }
-      } catch (e) {
-        dbg("discoverChains", e);
-      }
-      modelChains = [...seen].sort();
-      if (!modelChains.length) modelChains = ["A"];
+      modelChains = requireGlass3D().listChains(viewer, "A");
       dbg("chains", modelChains);
+      populateChainSelect();
+      syncDefaultPartners();
+    }
+
+    function populateChainSelect() {
+      const sel = document.getElementById("chainId");
+      const prev = (sel.value || "").trim();
+      sel.innerHTML = "";
+      for (const ch of modelChains) {
+        const opt = document.createElement("option");
+        opt.value = ch;
+        opt.textContent = ch;
+        sel.appendChild(opt);
+      }
+      if (prev && modelChains.includes(prev)) sel.value = prev;
+      else if (modelChains.length) sel.value = modelChains[0];
+    }
+
+    function workChain() {
+      return document.getElementById("chainId").value.trim() || "A";
+    }
+
+    function defaultPartnerChains() {
+      const ch = workChain();
+      return modelChains.filter((c) => c !== ch).join("");
+    }
+
+    function syncDefaultPartners() {
+      const el = document.getElementById("ifacePartners");
+      if (!el) return;
+      if (!el.dataset.userEdited) {
+        el.value = defaultPartnerChains();
+        iface.partners = (el.value || "").replace(/[^A-Za-z]/g, "");
+      }
+      const wrap = document.getElementById("ifacePartnersWrap");
+      if (wrap) wrap.style.display = iface.enabled ? "" : "none";
+      if (!iface.enabled) {
+        const st = document.getElementById("ifaceStatus");
+        if (st) st.textContent = "Writes exclude_positions = interface_… (same as config).";
+      }
+    }
+
+    const GI = window.GlassIface;
+    if (!GI || typeof GI.parseExcludeField !== "function") {
+      throw new Error(
+        "GlassIface failed to load (/static/iface_model.js). Hard-refresh or restart the launcher."
+      );
+    }
+    const parseExcludeField = GI.parseExcludeField;
+    const serializeExcludeField = GI.serializeExcludeField;
+
+    function captureUserExcludePartsFromDom() {
+      const exclEl = document.getElementById(cfgFieldId("exclude_positions"));
+      if (!exclEl) return;
+      const parsed = parseExcludeField(exclEl.value);
+      iface.userExcludes = parsed.userExcludes;
+      iface.userOther = parsed.userOther;
+    }
+
+    function isIfaceOverrideRes(resi) {
+      const n = +resi;
+      return iface.enabled && iface.preview.has(n) && selected.has(n) && !knownWt.has(n);
+    }
+
+    /** Interface preview site that is not selected (not a numeric user-exclude). */
+    function isIfaceExcludedRes(resi) {
+      const n = +resi;
+      if (iface.userExcludes.has(n)) return false; // counted as numeric exclude instead
+      return iface.enabled && iface.preview.has(n) && !selected.has(n);
+    }
+
+    /** Numeric exclude_positions and/or unresolved interface preview. */
+    function isExcludedRes(resi) {
+      const n = +resi;
+      return iface.userExcludes.has(n) || isIfaceExcludedRes(n);
+    }
+
+    /** Residues painted amber in chips + 3D (not currently selected). */
+    function excludedResiduesSet() {
+      const out = new Set();
+      for (const p of iface.userExcludes) {
+        if (!selected.has(p)) out.add(p);
+      }
+      if (iface.enabled) {
+        for (const p of iface.preview) {
+          if (isIfaceExcludedRes(p)) out.add(p);
+        }
+      }
+      return out;
+    }
+
+    function applyIfaceToSelection() {
+      const stats = GI.applyIfaceToSelection(iface, selected, wtSelected, knownWt);
+      if (wtSelected.size) {
+        const el = document.getElementById("selWildType");
+        if (el) el.checked = true;
+      }
+      return stats;
+    }
+
+    function commitIfaceToDom() {
+      const exclEl = document.getElementById(cfgFieldId("exclude_positions"));
+      if (exclEl) exclEl.value = serializeExcludeField(iface);
+      const toggle = document.getElementById("excludeInterface");
+      if (toggle) toggle.checked = !!iface.enabled;
+      const partnersEl = document.getElementById("ifacePartners");
+      if (partnersEl && iface.partners) partnersEl.value = iface.partners;
+      const wrap = document.getElementById("ifacePartnersWrap");
+      if (wrap) wrap.style.display = iface.enabled ? "" : "none";
+      updateSelUI();
+      refreshHighlight();
+    }
+
+    function clearIfaceCaches() {
+      ifaceCache.clear();
+      wtCache.clear();
+    }
+
+    function resetIfacePreview() {
+      iface.preview = new Set();
+      iface.overrides.clear();
+      iface.fetchKey = null;
+      iface.status = "idle";
+      iface.error = null;
+    }
+
+    async function resolveInterfaceApi(partners) {
+      const stem = currentPdbStem();
+      const chain = workChain();
+      const key = stem + "|" + chain + "|" + partners;
+      if (ifaceCache.has(key)) return ifaceCache.get(key);
+      const q = new URLSearchParams({ pdb: stem, chain, partners });
+      const r = await fetch("/api/interface?" + q.toString());
+      const j = await readJsonResponse(r);
+      if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
+      ifaceCache.set(key, j);
+      return j;
+    }
+
+    function updateIfaceStatusHtml(htmlOrText, asHtml) {
+      const st = document.getElementById("ifaceStatus");
+      if (!st) return;
+      if (asHtml) st.innerHTML = htmlOrText;
+      else st.textContent = htmlOrText;
+    }
+
+    async function refreshInterfacePreview() {
+      const toggleOn = !!(document.getElementById("excludeInterface") || {}).checked;
+      iface.enabled = toggleOn;
+      const wrap = document.getElementById("ifacePartnersWrap");
+      if (wrap) wrap.style.display = toggleOn ? "" : "none";
+
+      captureUserExcludePartsFromDom();
+
+      if (!toggleOn) {
+        resetIfacePreview();
+        iface.status = "idle";
+        commitIfaceToDom();
+        updateIfaceStatusHtml("Writes exclude_positions = interface_… (same as config).");
+        return;
+      }
+
+      let partners = (document.getElementById("ifacePartners").value || "").replace(/[^A-Za-z]/g, "");
+      if (!partners) partners = defaultPartnerChains();
+      iface.partners = partners;
+      const partnersEl = document.getElementById("ifacePartners");
+      if (partnersEl) partnersEl.value = partners;
+
+      if (!partners) {
+        resetIfacePreview();
+        iface.status = "ok";
+        commitIfaceToDom();
+        updateIfaceStatusHtml("No partner chains — single-chain PDB or set partners manually.");
+        return;
+      }
+
+      const myGen = ++ifaceFetchGen;
+      iface.status = "loading";
+      updateIfaceStatusHtml("Resolving interface_" + partners + "…");
+      try {
+        const wtP = fetchWildTypeSequons().catch((wtErr) => {
+          dbg("WT fetch during interface resolve", wtErr);
+          return null;
+        });
+        const [j] = await Promise.all([resolveInterfaceApi(partners), wtP]);
+        if (myGen !== ifaceFetchGen) return;
+        iface.preview = new Set((j.positions || []).map((p) => +p));
+        iface.fetchKey = currentPdbStem() + "|" + workChain() + "|" + partners;
+        iface.status = "ok";
+        iface.error = null;
+        // Drop overrides that are no longer in preview.
+        for (const p of [...iface.overrides]) {
+          if (!iface.preview.has(p)) iface.overrides.delete(p);
+        }
+        // Selected ∩ preview ∩ ¬WT become overrides (re-includes).
+        for (const p of selected) {
+          if (iface.preview.has(p) && !knownWt.has(p)) iface.overrides.add(p);
+        }
+        const { dropped, wtKept } = applyIfaceToSelection();
+        commitIfaceToDom();
+        const nOver = [...iface.overrides].filter((p) => selected.has(p)).length;
+        const nWtInIface = [...knownWt].filter((p) => iface.preview.has(p)).length;
+        updateIfaceStatusHtml(
+          "Excluded <code>" + (j.exclude_token || ("interface_" + partners)) + "</code> · " +
+            (j.n || iface.preview.size) + " site(s) amber" +
+            (dropped ? "; removed " + dropped + " from selection" : "") +
+            (nWtInIface ? "; WT sequons kept (" + nWtInIface + " in interface)" : "") +
+            (wtKept ? "; +" + wtKept + " WT re-added" : "") +
+            (nOver ? "; " + nOver + " manual override(s)" : "") +
+            ". Click amber to re-include non-WT.",
+          true
+        );
+      } catch (e) {
+        if (myGen !== ifaceFetchGen) return;
+        resetIfacePreview();
+        iface.status = "error";
+        iface.error = String(e.message || e);
+        commitIfaceToDom();
+        updateIfaceStatusHtml("Interface resolve failed: " + iface.error);
+      }
+    }
+
+    function scheduleIfacePartnerRefresh() {
+      if (ifacePartnerTimer) clearTimeout(ifacePartnerTimer);
+      ifacePartnerTimer = setTimeout(() => {
+        ifacePartnerTimer = null;
+        if (iface.enabled || document.getElementById("excludeInterface").checked) {
+          refreshInterfacePreview();
+        }
+      }, 200);
     }
 
     function isLightBg() {
       return !!(document.getElementById("lightBg") || {}).checked;
     }
 
-    function chainPalette() {
-      return isLightBg() ? CHAIN_PALETTE_LIGHT_BG : CHAIN_PALETTE;
+    /** Work chain = DESIGN_CHAIN teal; partners = palette (never CLI WT/selection hues). */
+    function cartoonColorForChain(ch) {
+      const g = requireGlass3D();
+      if (String(ch) === String(workChain())) {
+        return g.accentHex("DESIGN_CHAIN", isLightBg());
+      }
+      return g.colorForChainIndex(modelChains, ch, isLightBg());
     }
 
     function applyBaseCartoon() {
-      const palette = chainPalette();
       const opac = isLightBg() ? 1.0 : 0.95;
-      viewer.setStyle({}, { cartoon: { color: isLightBg() ? "0x333333" : "white", opacity: opac } });
-      modelChains.forEach((ch, i) => {
+      const onlyWork = !!(document.getElementById("showWorkChainOnly") || {}).checked;
+      const work = workChain();
+      viewer.setStyle({}, { cartoon: { hidden: true } });
+      const chains = onlyWork ? [work] : modelChains;
+      chains.forEach((ch) => {
         viewer.setStyle(
           { chain: ch },
-          { cartoon: { color: palette[i % palette.length], opacity: opac } }
+          { cartoon: { color: cartoonColorForChain(ch), opacity: opac, hidden: false } }
         );
       });
+      if (onlyWork) {
+        modelChains.forEach((ch) => {
+          if (ch === work) return;
+          viewer.setStyle({ chain: ch }, { cartoon: { hidden: true } });
+        });
+      }
+    }
+
+    /** True when residue is a selected wild-type sequon Asn. */
+    function isWtRes(resi) {
+      return wtSelected.has(+resi);
+    }
+
+    /** Keep wtSelected in sync with selected ∩ knownWt (chips + 3D share this). */
+    function syncWtSelectedFromKnown() {
+      for (const p of [...wtSelected]) {
+        if (!selected.has(p) || !knownWt.has(p)) wtSelected.delete(p);
+      }
+      for (const p of selected) {
+        if (knownWt.has(+p)) wtSelected.add(+p);
+      }
     }
 
     function selectionColorForRes(resi) {
-      // Stage colors only while a run is active (avoid sticky grey after finish).
-      if (document.body.dataset.running === "1" && stageColors[String(resi)]) {
-        const st = stageColors[String(resi)];
-        return STAGE_COLOR[st] || STAGE_COLOR.waiting;
-      }
-      if (wtSelected.has(resi)) return WT_COLOR;
-      return SEL_COLOR;
+      // Viewer site colors stay semantic (WT crimson / selection slate).
+      // Run progress colors stay in the right-hand table only.
+      if (isWtRes(resi)) return WT_COLOR();
+      return SEL_COLOR();
     }
 
     async function fetchWildTypeSequons() {
       const stem = currentPdbStem();
-      const chain = document.getElementById("chainId").value.trim() || "A";
+      const chain = workChain();
       const enhEl = document.getElementById(cfgFieldId("enhanced_mode"));
       const enhanced = !!(enhEl && enhEl.value === "true");
-      const q = new URLSearchParams({
-        pdb: stem,
-        chain,
-        enhanced: enhanced ? "true" : "false",
-      });
-      const r = await fetch("/api/sequons?" + q.toString());
-      const j = await r.json();
-      if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+      const key = stem + "|" + chain + "|" + (enhanced ? "1" : "0");
+      let j = wtCache.get(key);
+      if (!j) {
+        const q = new URLSearchParams({
+          pdb: stem,
+          chain,
+          enhanced: enhanced ? "true" : "false",
+        });
+        const r = await fetch("/api/sequons?" + q.toString());
+        j = await r.json();
+        if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+        wtCache.set(key, j);
+      }
       knownWt = new Set((j.positions || []).map((p) => +p));
       return j;
     }
@@ -580,28 +1090,33 @@
       const on = !!(document.getElementById("selWildType") || {}).checked;
       clearMsg();
       try {
-        // Always drop previous WT-toggle picks first (handles enhanced_mode changes).
         for (const p of [...wtSelected]) {
           selected.delete(p);
           wtSelected.delete(p);
         }
         if (on) {
           const j = await fetchWildTypeSequons();
+          let nAdd = 0;
           for (const p of (j.positions || [])) {
-            selected.add(+p);
-            wtSelected.add(+p);
+            const resi = +p;
+            if (iface.userExcludes.has(resi)) continue;
+            selected.add(resi);
+            wtSelected.add(resi);
+            nAdd += 1;
           }
+          const nIface = [...knownWt].filter((p) => iface.preview.has(p)).length;
           showMsg(
-            "Selected " + (j.n || 0) + " WT sequon(s) " +
+            "Selected " + nAdd + " WT sequon(s) " +
             "(classic " + (j.n_classic || 0) +
-            (j.include_enhanced ? ", enhanced " + (j.n_enhanced || 0) : "") + ")",
+            (j.include_enhanced ? ", enhanced " + (j.n_enhanced || 0) : "") + ")" +
+            (nIface ? "; " + nIface + " at interface (kept)" : ""),
             true
           );
         } else {
           showMsg("Removed wild-type sequon selection", true);
         }
-        updateSelUI();
-        refreshHighlight();
+        if (iface.enabled) applyIfaceToSelection();
+        commitIfaceToDom();
       } catch (e) {
         document.getElementById("selWildType").checked = false;
         showMsg(String(e.message || e), false);
@@ -619,56 +1134,62 @@
     }
 
     /** Same color rules as cartoon / sticks — used by surface colorfunc. */
-    function colorForAtom(atom, workChain) {
-      const palette = chainPalette();
+    function colorForAtom(atom, workCh) {
       const ch = atom && atom.chain != null ? String(atom.chain) : "";
       const resi = atom && atom.resi != null ? +atom.resi : null;
-      if (resi != null && selected.has(resi) && ch === workChain) {
+      if (resi != null && selected.has(resi) && ch === workCh) {
         return selectionColorForRes(resi);
       }
-      let idx = modelChains.indexOf(ch);
-      if (idx < 0) idx = 0;
-      return palette[idx % palette.length];
+      return cartoonColorForChain(ch);
     }
 
-    function applySurface(workChain) {
-      try {
-        if (typeof viewer.removeAllSurfaces === "function") viewer.removeAllSurfaces();
-      } catch (e) { dbg("removeAllSurfaces", e); }
+    function applySurface(workCh) {
+      requireGlass3D().clearSurfaces(viewer, null);
       const show = !!(document.getElementById("showSurface") || {}).checked;
       if (!show || typeof $3Dmol === "undefined") return;
-      const surfType = $3Dmol.SurfaceType.VDW;
       const opac = isLightBg() ? 1.0 : 0.95;
-      // One surface; per-atom colors match cartoon/sticks exactly (incl. selection).
+      const onlyWork = !!(document.getElementById("showWorkChainOnly") || {}).checked;
+      const atomsel = onlyWork ? { chain: workCh } : {};
       viewer.addSurface(
-        surfType,
+        $3Dmol.SurfaceType.VDW,
         {
           opacity: opac,
           colorfunc: function (atom) {
-            return colorForAtom(atom, workChain);
+            const resi = atom && atom.resi != null ? +atom.resi : null;
+            const ch = atom && atom.chain != null ? String(atom.chain) : "";
+            if (resi != null && ch === workCh && isExcludedRes(resi)) {
+              return EXCL_COLOR();
+            }
+            return colorForAtom(atom, workCh);
           },
         },
-        {}
+        atomsel
       );
     }
 
     function applyBackground() {
       if (!viewer) return;
-      const light = isLightBg();
-      const hex = light ? "0xffffff" : "0x0a0e12";
-      viewer.setBackgroundColor(hex);
-      const el = document.getElementById("viewer");
-      if (el) el.style.background = light ? "#ffffff" : "#0a0e12";
+      syncAccentCssVars();
+      requireGlass3D().setBackground(viewer, isLightBg(), document.getElementById("viewer"));
     }
 
     function refreshHighlight() {
       if (!viewer) return;
+      syncWtSelectedFromKnown();
+      syncAccentCssVars();
       applyBaseCartoon();
-      const chain = document.getElementById("chainId").value.trim() || "A";
+      const chain = workChain();
+      const opac = isLightBg() ? 1.0 : 0.95;
+      const exclResis = excludedResiduesSet();
+      if (exclResis.size) {
+        viewer.setStyle(
+          { chain: chain, resi: [...exclResis] },
+          { cartoon: { color: EXCL_COLOR(), opacity: Math.min(opac, 0.75) } }
+        );
+      }
       const byColor = selected.size ? selectionByColor() : new Map();
       if (byColor.size) {
         const showAtoms = !!(document.getElementById("showAtoms") || {}).checked;
-        const opac = isLightBg() ? 1.0 : 0.95;
         for (const [color, resis] of byColor) {
           const style = { cartoon: { color: color, opacity: opac } };
           if (showAtoms) {
@@ -685,8 +1206,7 @@
 
     function initViewer() {
       const el = document.getElementById("viewer");
-      viewer = $3Dmol.createViewer(el, { backgroundColor: "0x0a0e12" });
-      el.addEventListener("click", () => {});
+      viewer = requireGlass3D().createViewer(el, { lightBg: false });
     }
 
     async function loadPdb(name) {
@@ -699,26 +1219,40 @@
       viewer.clear();
       viewer.addModel(pdbText, "pdb");
       discoverChains();
-      applyBaseCartoon();
       viewer.zoomTo();
-      viewer.render();
 
       // Click → residue toggle via atom click callback
       viewer.setClickable({}, true, function (atom) {
         if (!atom || atom.resi == null) return;
-        const chainWant = document.getElementById("chainId").value.trim() || "A";
+        const chainWant = workChain();
         if (atom.chain && atom.chain !== chainWant) return;
         const resi = +atom.resi;
-        if (selected.has(resi)) {
+        // Click amber (excluded) site → re-include; otherwise toggle selection.
+        if (iface.userExcludes.has(resi)) {
+          iface.userExcludes.delete(resi);
+          selected.add(resi);
+          if (knownWt.has(resi)) wtSelected.add(resi);
+          showMsg("Removed " + resi + " from exclude_positions and added to selection", true);
+        } else if (isIfaceExcludedRes(resi)) {
+          selected.add(resi);
+          if (knownWt.has(resi)) wtSelected.add(resi);
+          else iface.overrides.add(resi);
+          showMsg(
+            "Re-included interface residue " + resi + " (override — stays in selection / position_ranges)",
+            true
+          );
+        } else if (selected.has(resi)) {
           selected.delete(resi);
           wtSelected.delete(resi);
+          iface.overrides.delete(resi);
           if (!wtSelected.size) document.getElementById("selWildType").checked = false;
         } else {
           selected.add(resi);
           if (knownWt.has(resi)) wtSelected.add(resi);
+          // Optional: mark as interface override if still in preview.
+          else if (iface.enabled && iface.preview.has(resi)) iface.overrides.add(resi);
         }
-        updateSelUI();
-        refreshHighlight();
+        commitIfaceToDom();
         dbg("toggle", resi, [...selected]);
       });
       refreshHighlight();
@@ -729,6 +1263,47 @@
       return "cfg_" + String(key).replace(/[^A-Za-z0-9_]/g, "_");
     }
 
+    function placeCfgTip(btn, tip) {
+      tip.classList.add("is-open");
+      tip.style.left = "0px";
+      tip.style.top = "0px";
+      const pad = 8;
+      const br = btn.getBoundingClientRect();
+      const tr = tip.getBoundingClientRect();
+      let left = br.left;
+      let top = br.bottom + 6;
+      // Prefer opening to the right of the (i) in the narrow left column;
+      // if that overflows, shift left just enough to stay on-screen.
+      if (left + tr.width > window.innerWidth - pad) {
+        left = Math.max(pad, window.innerWidth - pad - tr.width);
+      }
+      if (left < pad) left = pad;
+      if (top + tr.height > window.innerHeight - pad) {
+        top = Math.max(pad, br.top - tr.height - 6);
+      }
+      tip.style.left = left + "px";
+      tip.style.top = top + "px";
+    }
+
+    function hideAllCfgTips(except) {
+      document.querySelectorAll(".cfg-info-tip.is-open").forEach((t) => {
+        if (except && t === except) return;
+        t.classList.remove("is-open");
+      });
+      document.querySelectorAll(".cfg-info-btn[aria-expanded='true']").forEach((b) => {
+        if (except && b._cfgTip === except) return;
+        b.setAttribute("aria-expanded", "false");
+      });
+    }
+
+    document.addEventListener("click", (ev) => {
+      const t = ev.target;
+      if (t && (t.closest && (t.closest(".cfg-info-btn") || t.closest(".cfg-info-tip")))) return;
+      hideAllCfgTips();
+    });
+    window.addEventListener("resize", () => hideAllCfgTips());
+    window.addEventListener("scroll", () => hideAllCfgTips(), true);
+
     function buildConfigControl(field) {
       const key = field.key;
       const id = cfgFieldId(key);
@@ -736,10 +1311,74 @@
       wrap.className = "cfg-field";
       wrap.dataset.configKey = key;
 
+      const labelText = field.label || key;
+      const helpText = field.help || field.hint || "";
+
+      const labelRow = document.createElement("div");
+      labelRow.className = "cfg-label-row";
+
       const lab = document.createElement("label");
       lab.htmlFor = id;
-      lab.textContent = key;
-      wrap.appendChild(lab);
+      lab.textContent = labelText;
+      labelRow.appendChild(lab);
+
+      const info = document.createElement("div");
+      info.className = "cfg-info";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cfg-info-btn";
+      btn.setAttribute("aria-label", "config.ini key for " + labelText);
+      btn.setAttribute("aria-expanded", "false");
+      btn.textContent = "i";
+
+      // Tip lives on <body> (fixed) so overflow/clipping in the aside cannot hide it,
+      // and so content is the config key — not a repeat of the visible label.
+      const tip = document.createElement("div");
+      tip.className = "cfg-info-tip";
+      tip.setAttribute("role", "tooltip");
+      const kicker = document.createElement("div");
+      kicker.className = "tip-kicker";
+      kicker.textContent = "config.ini variable";
+      tip.appendChild(kicker);
+      const keyCode = document.createElement("code");
+      keyCode.textContent = key;
+      tip.appendChild(keyCode);
+      if (helpText) {
+        const body = document.createElement("div");
+        body.className = "tip-help";
+        body.textContent = helpText;
+        tip.appendChild(body);
+      }
+      document.body.appendChild(tip);
+      btn._cfgTip = tip;
+
+      const openTip = () => {
+        hideAllCfgTips(tip);
+        btn.setAttribute("aria-expanded", "true");
+        placeCfgTip(btn, tip);
+      };
+      const closeTip = () => {
+        tip.classList.remove("is-open");
+        btn.setAttribute("aria-expanded", "false");
+      };
+      btn.addEventListener("mouseenter", openTip);
+      btn.addEventListener("focus", openTip);
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        if (tip.classList.contains("is-open")) closeTip();
+        else openTip();
+      });
+      tip.addEventListener("mouseleave", closeTip);
+      btn.addEventListener("mouseleave", (ev) => {
+        // Keep open while moving into the tip itself.
+        const to = ev.relatedTarget;
+        if (to && (tip === to || tip.contains(to))) return;
+        closeTip();
+      });
+
+      info.appendChild(btn);
+      labelRow.appendChild(info);
+      wrap.appendChild(labelRow);
 
       let el;
       if (field.type === "select") {
@@ -751,11 +1390,22 @@
           opt.textContent = o;
           el.appendChild(opt);
         }
-        // decoy_output: friendlier labels
         if (key === "decoy_output") {
           for (const opt of el.options) {
             if (opt.value === "silent") opt.textContent = "silent (extract PDBs later)";
             if (opt.value === "pdb") opt.textContent = "pdb (write all decoys)";
+          }
+        }
+        if (key === "glycan_model") {
+          for (const opt of el.options) {
+            if (opt.value === "glycans") opt.textContent = "glycans (full modeling)";
+            if (opt.value === "no_glycans") opt.textContent = "no_glycans (sequon + PTM only)";
+          }
+        }
+        if (key === "nag_pre_scan_relax") {
+          for (const opt of el.options) {
+            if (opt.value === "local") opt.textContent = "local (neighborhood, faster)";
+            if (opt.value === "full") opt.textContent = "full (whole pose, slower)";
           }
         }
       } else {
@@ -767,18 +1417,13 @@
       }
       el.id = id;
       el.dataset.configKey = key;
-      if (field.hint) el.title = field.hint;
       wrap.appendChild(el);
-      if (field.hint) {
-        const h = document.createElement("div");
-        h.className = "field-hint";
-        h.textContent = field.hint;
-        wrap.appendChild(h);
-      }
       return wrap;
     }
 
     function renderConfigFields(fields) {
+      // Drop previous body-level tips from an earlier render.
+      document.querySelectorAll(".cfg-info-tip").forEach((t) => t.remove());
       const common = document.getElementById("commonFields");
       const advanced = document.getElementById("advancedFields");
       common.innerHTML = "";
@@ -786,6 +1431,16 @@
       const list = Array.isArray(fields) ? fields : [];
       for (const f of list) {
         if (!f || !f.key) continue;
+        // exclude_positions is edited via the amber Excluded panel only —
+        // keep a hidden input so commitIfaceToDom / collectConfig still work.
+        if (f.key === "exclude_positions") {
+          const hidden = document.createElement("input");
+          hidden.type = "hidden";
+          hidden.id = cfgFieldId("exclude_positions");
+          hidden.dataset.configKey = "exclude_positions";
+          common.appendChild(hidden);
+          continue;
+        }
         const host = f.section === "common" ? common : advanced;
         host.appendChild(buildConfigControl(f));
       }
@@ -799,6 +1454,14 @@
     }
 
     function collectConfig() {
+      captureUserExcludePartsFromDom();
+      // Re-sync partners from the input in case the user typed after last resolve.
+      const partnersEl = document.getElementById("ifacePartners");
+      if (partnersEl) {
+        iface.partners = (partnersEl.value || "").replace(/[^A-Za-z]/g, "") || iface.partners;
+      }
+      iface.enabled = !!(document.getElementById("excludeInterface") || {}).checked;
+      commitIfaceToDom();
       const out = {};
       document.querySelectorAll("[data-config-key]").forEach((el) => {
         if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return;
@@ -810,10 +1473,8 @@
       // Guard against browser autofill copying pipeline_run_label into exclude.
       if (exclude.toLowerCase() === "default") exclude = "";
       out.exclude_positions = exclude;
-      // Default: interactive selection is authoritative unless Advanced opts in.
-      if (out.add_native_sequon_starts_to_position_list == null) {
-        out.add_native_sequon_starts_to_position_list = "false";
-      }
+      // Interactive selection is authoritative; WT sites come from the 3D button.
+      out.add_native_sequon_starts_to_position_list = "false";
       return out;
     }
 
@@ -826,7 +1487,35 @@
         // Allow applying empty for exclude / optional paths.
         el.value = cfg[key];
       });
-      if (cfg.chain_id) document.getElementById("chainId").value = cfg.chain_id;
+      // Interactive: WT sequons come from the 3D "Select wild-type sequons" button,
+      // not from config.ini's add_native_sequon_starts_to_position_list=true.
+      const addNativeEl = document.getElementById(cfgFieldId("add_native_sequon_starts_to_position_list"));
+      if (addNativeEl) addNativeEl.value = "false";
+      if (cfg.chain_id) {
+        const chainSel = document.getElementById("chainId");
+        // May run before PDB chains are discovered — keep value for populateChainSelect.
+        const want = String(cfg.chain_id).trim() || "A";
+        if (![...chainSel.options].some((o) => o.value === want)) {
+          const opt = document.createElement("option");
+          opt.value = want;
+          opt.textContent = want;
+          chainSel.appendChild(opt);
+        }
+        chainSel.value = want;
+      }
+      const parsedExcl = parseExcludeField(cfg.exclude_positions || "");
+      iface.userExcludes = parsedExcl.userExcludes;
+      iface.userOther = parsedExcl.userOther;
+      const exclToggle = document.getElementById("excludeInterface");
+      if (exclToggle && parsedExcl.interfacePartners.length) {
+        exclToggle.checked = true;
+        iface.enabled = true;
+        iface.partners = parsedExcl.interfacePartners.join("");
+        const partnersEl = document.getElementById("ifacePartners");
+        partnersEl.value = iface.partners;
+        partnersEl.dataset.userEdited = "1";
+        document.getElementById("ifacePartnersWrap").style.display = "";
+      }
     }
 
     function renderProgress(status) {
@@ -834,8 +1523,9 @@
       const running = !!status.active;
       document.body.dataset.running = running ? "1" : "0";
       document.getElementById("btnStop").disabled = !running;
-      if (!running) stageColors = {};
-      updateSelUI();
+      // Progress poll must not rebuild chips / 3D every 2s — only Start enablement.
+      const nSel = selected.size;
+      document.getElementById("btnStart").disabled = nSel < 1 || running;
 
       const rs = document.getElementById("runStatus");
       if (!prog && !status.session_id) {
@@ -891,7 +1581,6 @@
       }
 
       const tbody = document.getElementById("progBody");
-      stageColors = {};
       if (!prog || !prog.positions) {
         if (!status.session_id) tbody.innerHTML = "";
         return;
@@ -905,16 +1594,15 @@
       for (const row of prog.positions) {
         const pid = String(row.position);
         seen.add(pid);
-        stageColors[pid] = row.status;
         const pct = Math.round((row.frac || 0) * 100);
         const stageHtml =
           "<span class=\"tag " + row.status + "\">" + (row.label || row.stage) + "</span>";
         const barHtml =
           "<div class=\"bar-wrap\"><div class=\"bar " + row.status +
           "\" style=\"width:" + pct + "%\"></div></div>";
-        const note =
-          (row.has_structure || row.has_pdb ? "struct" : "") +
-          (row.failed && row.fail_reason ? " " + row.fail_reason : "");
+        const note = row.failed
+          ? (row.fail_reason || row.label || "failed")
+          : (row.has_structure || row.has_pdb ? "struct" : "");
         let tr = existing.get(pid);
         if (!tr) {
           tr = document.createElement("tr");
@@ -939,7 +1627,6 @@
           tbody.querySelector('tr[data-pos="' + String(row.position) + '"]');
         if (tr) tbody.appendChild(tr);
       }
-      refreshHighlight();
     }
 
     async function readJsonResponse(r) {
@@ -1002,22 +1689,44 @@
           if (o.value === want) { sel.value = want; break; }
         }
       }
-      sel.onchange = () => {
+      sel.onchange = async () => {
         selected.clear();
         wtSelected.clear();
         knownWt = new Set();
-        stageColors = {};
+        clearIfaceCaches();
+        resetIfacePreview();
         document.getElementById("selWildType").checked = false;
+        const partnersEl = document.getElementById("ifacePartners");
+        if (partnersEl) delete partnersEl.dataset.userEdited;
         updateSelUI();
-        loadPdb(sel.value);
+        await loadPdb(sel.value);
+        if (document.getElementById("excludeInterface").checked) await refreshInterfacePreview();
       };
       if (sel.value) await loadPdb(sel.value);
+      if (document.getElementById("excludeInterface").checked) await refreshInterfacePreview();
 
       document.getElementById("chainId").onchange = () => {
         knownWt = new Set();
+        wtCache.clear();
         document.getElementById("selWildType").checked = false;
+        const partnersEl = document.getElementById("ifacePartners");
+        if (partnersEl && !partnersEl.dataset.userEdited) {
+          partnersEl.value = defaultPartnerChains();
+          iface.partners = (partnersEl.value || "").replace(/[^A-Za-z]/g, "");
+        }
         refreshHighlight();
+        if (document.getElementById("excludeInterface").checked) refreshInterfacePreview();
       };
+      document.getElementById("excludeInterface").onchange = () => refreshInterfacePreview();
+      document.getElementById("ifacePartners").oninput = () => {
+        document.getElementById("ifacePartners").dataset.userEdited = "1";
+        scheduleIfacePartnerRefresh();
+      };
+      document.getElementById("ifacePartners").onchange = () => {
+        document.getElementById("ifacePartners").dataset.userEdited = "1";
+        scheduleIfacePartnerRefresh();
+      };
+      document.getElementById("showWorkChainOnly").onchange = () => refreshHighlight();
       document.getElementById("showAtoms").onchange = () => refreshHighlight();
       document.getElementById("showSurface").onchange = () => refreshHighlight();
       document.getElementById("lightBg").onchange = () => refreshHighlight();
@@ -1025,9 +1734,9 @@
       document.getElementById("btnClear").onclick = () => {
         selected.clear();
         wtSelected.clear();
+        iface.overrides.clear();
         document.getElementById("selWildType").checked = false;
-        updateSelUI();
-        refreshHighlight();
+        commitIfaceToDom();
       };
       document.getElementById("btnSurface").onclick = () => addLayerSelection("surface", { replace: true });
       document.getElementById("btnBoundary").onclick = () => addLayerSelection("boundary", { replace: true });
@@ -1042,7 +1751,7 @@
         const stem = (sel.selectedOptions[0] && sel.selectedOptions[0].dataset.stem) || sel.value.replace(/\.pdb$/i, "");
         const body = {
           pdb_stem: stem,
-          chain_id: document.getElementById("chainId").value.trim() || "A",
+          chain_id: workChain(),
           positions: [...selected].sort((a, b) => a - b),
           config: collectConfig(),
         };
@@ -1088,7 +1797,7 @@
             (st.result_dir ? String(st.result_dir).split("/").pop() : null);
           const body = {
             prefer: "hub",
-            chain_id: document.getElementById("chainId").value.trim() || "A",
+            chain_id: workChain(),
           };
           if (resultName) body.result_name = resultName;
           const r = await fetch("/api/analysis/open", {
@@ -1108,8 +1817,7 @@
       };
 
       renderProgress(stR);
-      if (stR.active) startPolling();
-      else startPolling(); // light poll so reconnecting UI sees late status
+      startPolling(); // keep polling so reconnecting UI sees late status
       updateSelUI();
     }
 

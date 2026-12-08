@@ -269,8 +269,16 @@ if [[ -n "${exclude_positions_raw:-}" ]]; then
         fi
         for partners in "${interface_specs[@]}"; do
             echo "INFO: Excluding interface residues: chain ${chain_id} vs partner chains ${partners} (PyRosetta InterGroupInterfaceByVectorSelector)" >&2
+            _iface_kept_wt=0
             while IFS= read -r ex_pos; do
                 if [[ -n "$ex_pos" ]]; then
+                    # Wild-type sequon Asn starts are never dropped by interface_* alone.
+                    # Only numeric exclude_positions (or omitting them from the run list) can exclude WT.
+                    if position_in_integer_list "$ex_pos" "${all_native_sequon_asn[@]}"; then
+                        _iface_kept_wt=$((_iface_kept_wt + 1))
+                        echo "INFO: Keeping WT sequon ${ex_pos} despite interface_${partners}" >&2
+                        continue
+                    fi
                     exclude_map["$ex_pos"]=1
                     _iface_msg="interface_exclusion (chain ${chain_id} vs partner chains ${partners})"
                     if [[ -n "${exclude_reason[$ex_pos]:-}" ]]; then
@@ -280,6 +288,9 @@ if [[ -n "${exclude_positions_raw:-}" ]]; then
                     fi
                 fi
             done < <(python3 "$iface_script" --pdb "$pdb_file" --chain "$chain_id" --partners "$partners")
+            if [[ "$_iface_kept_wt" -gt 0 ]]; then
+                echo "INFO: Preserved ${_iface_kept_wt} WT sequon start(s) from interface_${partners} exclusion" >&2
+            fi
         done
     fi
 fi

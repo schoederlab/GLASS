@@ -20,87 +20,69 @@ Notes:
     - Residues are reported in PDB numbering for the specified target chain.
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
+from typing import List, Optional
 
 
-def parse_args():
-    p = argparse.ArgumentParser(
-        description="Print interface residue PDB numbers for a target chain vs partner chains (PyRosetta)."
-    )
-    p.add_argument("--pdb", required=True, help="Path to input PDB file")
-    p.add_argument("--chain", required=True, help="Target chain ID (single character)")
-    p.add_argument(
-        "--partners",
-        required=True,
-        help="Partner chain IDs as a string, e.g. 'HL' (no separators)",
-    )
-    p.add_argument(
-        "--neighbor-distance",
-        type=float,
-        default=8.0,
-        help="Also include residues within this distance (Å) of interface residues (default: 8.0)",
-    )
-    p.add_argument("--debug", action="store_true", help="Enable debug output")
-    return p.parse_args()
-
-
-def main():
-    args = parse_args()
-    chain = args.chain.strip()
-    partners = args.partners.strip()
+def get_interface_residues(
+    pdb_file: str,
+    chain_id: str,
+    partners: str,
+    *,
+    neighbor_distance: float = 8.0,
+    debug: bool = False,
+) -> List[int]:
+    """
+    Return sorted unique PDB residue numbers on ``chain_id`` that sit at (or near)
+    the interface with ``partners`` (concatenated chain IDs, e.g. ``HL``).
+    """
+    chain = (chain_id or "").strip()
+    partners = (partners or "").strip()
     if len(chain) != 1:
-        print(f"Error: --chain must be a single character, got: {args.chain!r}", file=sys.stderr)
-        sys.exit(2)
+        raise ValueError(f"--chain must be a single character, got: {chain_id!r}")
     if not partners:
-        print("Error: --partners must be non-empty (e.g. 'HL')", file=sys.stderr)
-        sys.exit(2)
+        raise ValueError("--partners must be non-empty (e.g. 'HL')")
 
     try:
         import pyrosetta
         from pyrosetta.rosetta.core.select.residue_selector import (
             ChainSelector,
-            OrResidueSelector,
             InterGroupInterfaceByVectorSelector,
             NeighborhoodResidueSelector,
+            OrResidueSelector,
             ResidueIndexSelector,
         )
     except Exception as e:
-        print(
-            f"Error: PyRosetta is required for interface selection but could not be imported: {e}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        raise RuntimeError(
+            f"PyRosetta is required for interface selection but could not be imported: {e}"
+        ) from e
 
     try:
         # Keep init quiet; allow debugging by printing our own messages.
         pyrosetta.init(silent=True, options="-mute all")
     except Exception as e:
-        print(f"Error: PyRosetta initialization failed: {e}", file=sys.stderr)
-        sys.exit(1)
+        raise RuntimeError(f"PyRosetta initialization failed: {e}") from e
 
     try:
-        pose = pyrosetta.pose_from_pdb(args.pdb)
+        pose = pyrosetta.pose_from_pdb(pdb_file)
     except Exception as e:
-        print(f"Error: Failed to load PDB '{args.pdb}': {e}", file=sys.stderr)
-        sys.exit(1)
+        raise RuntimeError(f"Failed to load PDB '{pdb_file}': {e}") from e
 
     pdb_info = pose.pdb_info()
     total_res = pose.total_residue()
     chains_in_pose = sorted({pdb_info.chain(i) for i in range(1, total_res + 1)})
     if chain not in chains_in_pose:
-        print(
-            f"Error: Target chain '{chain}' not found in PDB. Available: {chains_in_pose}",
-            file=sys.stderr,
+        raise ValueError(
+            f"Target chain '{chain}' not found in PDB. Available: {chains_in_pose}"
         )
-        sys.exit(1)
     for ch in partners:
         if ch not in chains_in_pose:
-            print(
-                f"Error: Partner chain '{ch}' not found in PDB. Available: {chains_in_pose}",
-                file=sys.stderr,
+            raise ValueError(
+                f"Partner chain '{ch}' not found in PDB. Available: {chains_in_pose}"
             )
-            sys.exit(1)
 
     target_sel = ChainSelector(chain)
     partner_sel = OrResidueSelector()
@@ -121,30 +103,71 @@ def main():
         idx_sel = ResidueIndexSelector(",".join(str(i) for i in interface_pose_positions))
         neigh_sel = NeighborhoodResidueSelector()
         neigh_sel.set_focus_selector(idx_sel)
-        neigh_sel.set_distance(float(args.neighbor_distance))
+        neigh_sel.set_distance(float(neighbor_distance))
         neigh_sel.set_include_focus_in_subset(True)
         mask = neigh_sel.apply(pose)
     else:
         mask = iface_mask
 
-    out_positions = []
+    out_positions: List[int] = []
     for i, selected in enumerate(mask, start=1):
         if not selected:
             continue
         if pdb_info.chain(i) != chain:
             continue
         out_positions.append(pdb_info.number(i))
-        if args.debug:
+        if debug:
             print(
-                f"[DEBUG] interface residue: chain={pdb_info.chain(i)} pdb={pdb_info.number(i)} name3={pose.residue(i).name3()}",
+                f"[DEBUG] interface residue: chain={pdb_info.chain(i)} "
+                f"pdb={pdb_info.number(i)} name3={pose.residue(i).name3()}",
                 file=sys.stderr,
             )
 
-    out_positions = sorted(set(out_positions))
-    for pnum in out_positions:
+    return sorted(set(out_positions))
+
+
+def parse_args(argv: Optional[List[str]] = None):
+    p = argparse.ArgumentParser(
+        description="Print interface residue PDB numbers for a target chain vs partner chains (PyRosetta)."
+    )
+    p.add_argument("--pdb", required=True, help="Path to input PDB file")
+    p.add_argument("--chain", required=True, help="Target chain ID (single character)")
+    p.add_argument(
+        "--partners",
+        required=True,
+        help="Partner chain IDs as a string, e.g. 'HL' (no separators)",
+    )
+    p.add_argument(
+        "--neighbor-distance",
+        type=float,
+        default=8.0,
+        help="Also include residues within this distance (Å) of interface residues (default: 8.0)",
+    )
+    p.add_argument("--debug", action="store_true", help="Enable debug output")
+    return p.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+    try:
+        positions = get_interface_residues(
+            args.pdb,
+            args.chain,
+            args.partners,
+            neighbor_distance=float(args.neighbor_distance),
+            debug=bool(args.debug),
+        )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    for pnum in positions:
         print(pnum)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
-
+    sys.exit(main())

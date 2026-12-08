@@ -47,7 +47,10 @@ DEBUG = os.environ.get("GLASS_LAUNCHER_DEBUG", "").strip().lower() in (
 )
 
 LAYER_TYPES = ("surface", "boundary", "surface_and_boundary")
-_AROMATIC = frozenset({"PHE", "TYR", "TRP", "HIS"})
+
+from glass_3d_assets import launcher_debug_env, sync_glass_3dmol_js  # noqa: E402
+from ini_utils import parse_ini  # noqa: E402
+from pdb_sequons import find_native_sequons  # noqa: E402
 
 
 def _resolve_input_pdb(repo: Path, pdb_stem: str) -> Path:
@@ -58,68 +61,6 @@ def _resolve_input_pdb(repo: Path, pdb_stem: str) -> Path:
     if alt.is_file():
         return alt
     raise FileNotFoundError(f"PDB not found: input_files/{pdb_stem}.pdb")
-
-
-def _chain_residue_sequence(pdb_path: Path, chain_id: str) -> List[tuple]:
-    """Ordered unique (resi, resname) for chain — mirrors position_utils.sh awk."""
-    chain = (chain_id or "A").strip() or "A"
-    ordered: List[tuple] = []
-    seen = set()
-    with pdb_path.open(errors="replace") as fh:
-        for line in fh:
-            if not (line.startswith("ATOM") or line.startswith("HETATM")):
-                continue
-            if len(line) < 26:
-                continue
-            if line[21:22] != chain:
-                continue
-            try:
-                resi = int(line[22:26])
-            except ValueError:
-                continue
-            resname = line[17:20].strip().upper()
-            key = (resi, resname)
-            if key in seen:
-                continue
-            seen.add(key)
-            ordered.append(key)
-    ordered.sort(key=lambda t: t[0])
-    return ordered
-
-
-def find_native_sequons(
-    pdb_path: Path, chain_id: str, *, include_enhanced: bool = True
-) -> Dict[str, Any]:
-    """Classic N–X–S/T (+ optional enhanced aromatic) Asn starts — same as prepare_positions."""
-    residues = _chain_residue_sequence(pdb_path, chain_id)
-    classic: List[int] = []
-    enhanced: List[int] = []
-    n = len(residues)
-    for i in range(0, max(0, n - 2)):
-        r0, n0 = residues[i]
-        _r1, n1 = residues[i + 1]
-        _r2, n2 = residues[i + 2]
-        if n0 == "ASN" and n1 != "PRO" and n2 in ("SER", "THR"):
-            classic.append(r0)
-    if include_enhanced:
-        for i in range(0, max(0, n - 4)):
-            _ra, na = residues[i]
-            rn, nn = residues[i + 2]
-            _rx, nx = residues[i + 3]
-            _rt, nt = residues[i + 4]
-            if na in _AROMATIC and nn == "ASN" and nx != "PRO" and nt in ("SER", "THR"):
-                enhanced.append(rn)
-    classic_u = sorted(set(classic))
-    enhanced_u = sorted(set(enhanced))
-    merged = sorted(set(classic_u) | set(enhanced_u))
-    return {
-        "classic": classic_u,
-        "enhanced": enhanced_u,
-        "positions": merged,
-        "n": len(merged),
-        "n_classic": len(classic_u),
-        "n_enhanced": len(enhanced_u),
-    }
 
 
 def resolve_layer_positions(
@@ -168,6 +109,48 @@ def resolve_sequon_positions(
     )
     return info
 
+
+def resolve_interface_positions(
+    repo: Path,
+    pdb_stem: str,
+    chain_id: str,
+    partners: str,
+    *,
+    neighbor_distance: float = 8.0,
+) -> Dict[str, Any]:
+    """Resolve ``exclude_positions = interface_<partners>`` residues for preview/UI."""
+    from get_interface_residues import get_interface_residues  # noqa: WPS433
+
+    pdb_path = _resolve_input_pdb(repo, pdb_stem)
+    chain = (chain_id or "A").strip() or "A"
+    partners_clean = re.sub(r"[^A-Za-z]", "", partners or "")
+    if not partners_clean:
+        raise ValueError(
+            "Missing partners= (concatenated partner chain IDs, e.g. HL or BC)"
+        )
+    _dbg(
+        f"interface resolve: pdb={pdb_path} chain={chain} partners={partners_clean} "
+        f"neighbor={neighbor_distance}"
+    )
+    positions = get_interface_residues(
+        str(pdb_path),
+        chain,
+        partners_clean,
+        neighbor_distance=float(neighbor_distance),
+        debug=DEBUG,
+    )
+    positions = sorted({int(p) for p in (positions or [])})
+    return {
+        "pdb_stem": pdb_stem.replace(".pdb", ""),
+        "chain_id": chain,
+        "partners": partners_clean,
+        "neighbor_distance": float(neighbor_distance),
+        "exclude_token": f"interface_{partners_clean}",
+        "positions": positions,
+        "n": len(positions),
+    }
+
+
 # Keys the UI may overlay onto a session config. Prefer keys present in
 # config/config.ini; this list documents known fields and UI grouping.
 # Empty string is meaningful for these (do not drop as "blank overlay"):
@@ -183,120 +166,269 @@ EMPTY_OK_KEYS = frozenset(
 STRUCTURAL_KEYS = frozenset({"pdb_name", "chain_id", "position_ranges"})
 
 # UI field metadata for /api/config/defaults (common stays compact; rest → advanced).
+# label = human-readable name; help = config.ini-style explanation (shown in (i) tip).
+# key remains the config.ini variable name.
 CONFIG_FIELD_META: List[Dict[str, Any]] = [
     # --- common ---
     {
         "key": "glycan_model",
+        "label": "Glycan modeling",
         "section": "common",
         "type": "select",
         "options": ["glycans", "no_glycans"],
+        "help": (
+            "Which Rosetta protocol to run. "
+            "glycans — sequon design + Man5/GlycanTreeModeler + full relax. "
+            "no_glycans — sequon design + neighborhood relax + PTM metric only (no glycan modeling)."
+        ),
     },
     {
         "key": "enhanced_mode",
+        "label": "Enhanced sequon motif",
         "section": "common",
         "type": "select",
         "options": ["false", "true"],
+        "help": (
+            "Use the enhanced aromatic sequon motif ([%AROMATIC]-N[^P][ST]) instead of "
+            "basic N–X–S/T when designing sequons."
+        ),
     },
     {
         "key": "design_x_positions",
+        "label": "Design X in N–X–S/T",
         "section": "advanced",
         "type": "select",
         "options": ["false", "true"],
-        "hint": "Design X in N–X–S/T (CreateGlycanSequonMover). Default false; true untested",
+        "help": (
+            "CreateGlycanSequonMover: allow design of the X residue in N–X–S/T. "
+            "Default false (tested). true is wired but has not been validated by us."
+        ),
     },
     {
         "key": "enable_pre_scan",
+        "label": "NAG pre-scan filter",
         "section": "common",
         "type": "select",
         "options": ["true", "false"],
+        "help": (
+            "When true and glycan modeling is on: after sequon/neighborhood relax, attach a "
+            "single NAG, relax, and gate on nag_score_cutoff before Man5 + GlycanTreeModeler. "
+            "Failed decoys exit early. Ignored for no_glycans."
+        ),
     },
-    {"key": "nag_score_cutoff", "section": "common", "type": "text"},
-    {"key": "glycan_sampler_rounds", "section": "common", "type": "number", "min": 1},
-    {"key": "nstruct", "section": "common", "type": "number", "min": 1},
-    {"key": "glycan_batch_size", "section": "common", "type": "number", "min": 0},
+    {
+        "key": "nag_score_cutoff",
+        "label": "NAG pre-scan cutoff",
+        "section": "common",
+        "type": "text",
+        "help": (
+            "NAG pre-scan cutoff (enable_pre_scan only). Dual syntax: "
+            "5 — absolute ΔE = E_NAG − E_WT up to 5 REU; "
+            "5% — relative: allow ΔE / |E_WT| < 0.05. "
+            "0 means not worse than native in absolute mode."
+        ),
+    },
+    {
+        "key": "glycan_sampler_rounds",
+        "label": "Glycan sampler rounds",
+        "section": "common",
+        "type": "number",
+        "min": 1,
+        "help": (
+            "GlycanTreeModeler glycan_sampler_rounds (glycans mode only). "
+            "Paper/historical default is 150; lower (e.g. 25) for faster screening. "
+            "Ignored for no_glycans."
+        ),
+    },
+    {
+        "key": "nstruct",
+        "label": "Decoys per position",
+        "section": "common",
+        "type": "number",
+        "min": 1,
+        "help": (
+            "Number of structures to generate per position for glycan masking "
+            "(usually ~50 for diversity). Initial relax uses initial_relax_nstruct instead."
+        ),
+    },
+    {
+        "key": "glycan_batch_size",
+        "label": "Glycan batch size",
+        "section": "common",
+        "type": "number",
+        "min": 0,
+        "help": (
+            "When modeling glycans, split each position into batches of this many structures "
+            "for HPC robustness. Batches = ceil(nstruct / batch_size). "
+            "Unset or < 1 → single batch per position."
+        ),
+    },
     {
         "key": "decoy_output",
+        "label": "Decoy output format",
         "section": "common",
         "type": "select",
         "options": ["silent", "pdb"],
-        "hint": "silent: binary .out + extract best PDBs; pdb: write all decoys",
+        "help": (
+            "silent — binary silent .out only (smaller/faster); pipeline extracts one best "
+            "PDB per position after merge. pdb — write every decoy as a PDB directly."
+        ),
     },
     {
         "key": "exclude_positions",
+        "label": "Exclude positions",
         "section": "common",
         "type": "text",
-        "placeholder": "optional",
+        "placeholder": "10,25 or interface_HL",
+        # Visible UI: amber Excluded panel in the launcher (field kept for session overlay).
+        "help": (
+            "Positions to drop: numeric ranges (e.g. 10,12,99 or 10-15) and/or "
+            "interface_<partners> (e.g. interface_HL). Edited via the Excluded panel; "
+            "wild-type sequon Asn starts are not dropped by interface_* alone."
+        ),
     },
     {
         "key": "pipeline_run_label",
+        "label": "Run label",
         "section": "common",
         "type": "text",
         "placeholder": "optional",
+        "help": (
+            "Label for this run (used in the analysis done-marker file name: "
+            ".analysis_done_<label>)."
+        ),
     },
     # --- advanced ---
     {
         "key": "initial_relax",
+        "label": "Initial FastRelax",
         "section": "advanced",
         "type": "select",
         "options": ["false", "true"],
+        "help": (
+            "Run FastRelax on the input PDB before glycan masking. The lowest-score "
+            "structure is written to results/.../initial_relax/ and used as the "
+            "pipeline starting model. When false, input_files/<pdb_name>.pdb is used."
+        ),
     },
     {
         "key": "initial_relax_nstruct",
+        "label": "Initial relax replicates",
         "section": "advanced",
         "type": "number",
         "min": 1,
+        "help": (
+            "Initial relax only: N parallel FastRelax replicates (same command each). "
+            "Not the same as decoys-per-position (nstruct) for glycan masking."
+        ),
     },
     {
         "key": "initial_relax_out_prefix",
+        "label": "Initial relax output prefix",
         "section": "advanced",
         "type": "text",
         "placeholder": "r_",
+        "help": (
+            "Rosetta -out:prefix for initial-relax decoys (avoids name clashes). "
+            "Empty = omit the flag. Default r_."
+        ),
     },
     {
         "key": "nag_pre_scan_relax",
+        "label": "NAG pre-scan relax mode",
         "section": "advanced",
         "type": "select",
         "options": ["local", "full"],
+        "help": (
+            "Post-NAG relax before the pre-scan score gate (enable_pre_scan only): "
+            "local — neighborhood FastRelax (~10 Å; faster); "
+            "full — whole-pose FastRelax (slow)."
+        ),
     },
-    {"key": "RMSD_filter", "section": "advanced", "type": "number", "min": 0},
+    {
+        "key": "RMSD_filter",
+        "label": "RMSD filter (Å)",
+        "section": "advanced",
+        "type": "number",
+        "min": 0,
+        "help": (
+            "Discard designs with backbone RMSD greater than this value (Å). "
+            "Lower is more stringent."
+        ),
+    },
     {
         "key": "extract_improved_pdbs",
+        "label": "Extract best decoy PDBs",
         "section": "advanced",
         "type": "select",
         "options": ["true", "false"],
-        "hint": "Used when decoy_output=silent (interactive / extract helper)",
+        "help": (
+            "If decoy_output=silent: after merge (and in postprocess), extract one best "
+            "decoy PDB per position — highest PTM, then lowest design ΔE. "
+            "No-op when decoy_output=pdb."
+        ),
     },
     {
         "key": "add_native_sequon_starts_to_position_list",
+        "label": "Auto-add wild-type sequons",
         "section": "advanced",
         "type": "select",
         "options": ["false", "true"],
-        "hint": "Usually false here — WT sequons are picked in the 3D UI",
+        "help": (
+            "If true, append native N–X–S/T (and enhanced) Asn starts not already in the "
+            "position list. In the interactive launcher this is forced false — use "
+            "“Select wild-type sequons” in 3D instead. config.ini still applies to "
+            "non-interactive pipelines."
+        ),
     },
     {
         "key": "container_backend",
+        "label": "Rosetta container backend",
         "section": "advanced",
         "type": "select",
         "options": ["docker", "apptainer"],
+        "help": (
+            "How to run Rosetta: docker (uses rosetta_docker_cont) or "
+            "apptainer (uses rosetta_apptainer_image)."
+        ),
     },
-    {"key": "rosetta_docker_cont", "section": "advanced", "type": "text"},
+    {
+        "key": "rosetta_docker_cont",
+        "label": "Docker image",
+        "section": "advanced",
+        "type": "text",
+        "help": "Rosetta Docker image name when container_backend = docker.",
+    },
     {
         "key": "rosetta_apptainer_image",
+        "label": "Apptainer image path",
         "section": "advanced",
         "type": "text",
         "placeholder": "/path/to/rosetta.sif",
+        "help": (
+            "Path to the Rosetta Apptainer/Singularity .sif when "
+            "container_backend = apptainer."
+        ),
     },
     {
         "key": "pipeline_debug",
+        "label": "Pipeline debug logging",
         "section": "advanced",
         "type": "select",
         "options": ["false", "true"],
+        "help": "Verbose prepare_positions / pipeline logging.",
     },
     {
         "key": "nextflow_local_queue_size",
+        "label": "Local parallel jobs",
         "section": "advanced",
         "type": "number",
         "min": 1,
+        "help": (
+            "Max concurrent tasks on one machine (-profile local): Nextflow "
+            "executor.queueSize and initial_relax replicate concurrency. "
+            "Missing/invalid → 5."
+        ),
     },
 ]
 
@@ -325,25 +457,6 @@ _active: Dict[str, Any] = {
 def _dbg(msg: str) -> None:
     if DEBUG:
         print(f"[DEBUG] launcher: {msg}", file=sys.stderr)
-
-
-def parse_ini(path: Path) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    if not path.is_file():
-        return out
-    for line in path.read_text(errors="replace").splitlines():
-        raw = line.strip()
-        if not raw or raw.startswith("#") or raw.startswith(";"):
-            continue
-        if raw.startswith("[") and raw.endswith("]"):
-            continue
-        if "=" not in raw:
-            continue
-        key, val = raw.split("=", 1)
-        key = key.strip()
-        val = val.split("#", 1)[0].strip()
-        out[key] = val
-    return out
 
 
 def write_session_ini(base: Path, dest: Path, overlay: Dict[str, str]) -> None:
@@ -436,9 +549,12 @@ def create_session(
     overlay["pdb_name"] = pdb_stem
     overlay["chain_id"] = chain_id.strip() or "A"
     overlay["position_ranges"] = ",".join(str(p) for p in pos_sorted)
-    # Interactive selection is explicit — do not auto-append native sequons unless UI asked.
-    if "add_native_sequon_starts_to_position_list" not in overlay:
-        overlay["add_native_sequon_starts_to_position_list"] = "false"
+    # Interactive runs: never auto-append WT sequons via prepare_positions.
+    # Wild-type sites run only when the user clicked "Select wild-type sequons"
+    # (they are then already in position_ranges). Do not inherit true from
+    # config/config.ini. Non-interactive pipelines still honor that key in config.
+    # DEBUG: GLASS_LAUNCHER_DEBUG=1
+    overlay["add_native_sequon_starts_to_position_list"] = "false"
 
     session_ini = sdir / "session_config.ini"
     write_session_ini(base, session_ini, overlay)
@@ -708,28 +824,38 @@ def open_interactive_analysis(
     built_report = False
     notes: List[str] = [f"inputs={reason}"]
 
-    if not interactive.is_file():
-        runs = discover_runs(repo / "results")
-        run = next((r for r in runs if r.get("name") == result_dir.name), None)
-        if run is not None:
-            ok = build_missing_for_run(repo, run, chain_id=chain)
-            built_report = ok
-            if not ok:
-                raise RuntimeError(
-                    f"Could not build interactive analysis for {result_dir.name}. "
-                    "Wait until scorefiles/analysis CSVs exist, then retry."
-                )
-            notes.append("built via hub prepare (merge/analysis if needed)")
-        else:
-            analysis_dir = result_dir / "analysis_results"
-            if not analysis_dir.is_dir():
-                raise FileNotFoundError(
-                    f"Missing analysis_results/ under {result_dir.name} — "
-                    "pipeline analysis has not finished yet"
-                )
-            build_report(result_dir=result_dir, repo=repo, chain_id=chain)
-            built_report = True
-            notes.append("built interactive report")
+    runs = discover_runs(repo / "results")
+    run = next((r for r in runs if r.get("name") == result_dir.name), None)
+    had_interactive = interactive.is_file()
+    if not had_interactive and run is not None:
+        ok = build_missing_for_run(repo, run, chain_id=chain)
+        built_report = ok
+        if not ok:
+            raise RuntimeError(
+                f"Could not build interactive analysis for {result_dir.name}. "
+                "Wait until scorefiles/analysis CSVs exist, then retry."
+            )
+        notes.append("built via hub prepare (merge/analysis if needed)")
+    else:
+        analysis_dir = result_dir / "analysis_results"
+        if not analysis_dir.is_dir():
+            raise FileNotFoundError(
+                f"Missing analysis_results/ under {result_dir.name} — "
+                "pipeline analysis has not finished yet"
+            )
+        # Refresh HTML/JS/colors; skip Rosetta re-extract when decoys already exist.
+        build_report(
+            result_dir=result_dir,
+            repo=repo,
+            chain_id=chain,
+            force_extract=not had_interactive,
+        )
+        built_report = True
+        notes.append(
+            "refreshed interactive report (no force extract)"
+            if had_interactive
+            else "built interactive report"
+        )
 
     if not interactive.is_file():
         raise FileNotFoundError(f"Interactive report missing after build: {interactive}")
@@ -771,7 +897,14 @@ def _under_root(path: Path, root: Path) -> bool:
 
 
 def _safe_results_file(repo: Path, url_path: str) -> Optional[Path]:
-    """Map /results/<...> to repo/results/<...>; directories get index.html. Reject escapes."""
+    """Map /results/<...> to repo/results/<...>; directories get index.html. Reject escapes.
+
+    Containment is on the path under results/ (no ``..`` segments). Do **not**
+    require the resolved symlink target to stay under results/ — interactive
+    viewers intentionally link ``models/native.pdb`` → ``input_files/*.pdb``.
+    ``Path.is_file()`` / ``read_bytes()`` still follow the symlink for serving.
+    DEBUG: GLASS_LAUNCHER_DEBUG=1
+    """
     raw = unquote(url_path)
     if raw.startswith("/results/"):
         rel = raw[len("/results/") :]
@@ -783,12 +916,14 @@ def _safe_results_file(repo: Path, url_path: str) -> Optional[Path]:
     if not rel or ".." in Path(rel).parts:
         return None
     root = (repo / "results").resolve()
-    fp = (root / rel).resolve()
+    # Lexical join only — resolving would reject input_files symlinks.
+    fp = root / rel
     if not _under_root(fp, root):
         return None
     if fp.is_dir():
         index = fp / "index.html"
         return index if index.is_file() else None
+    # is_file() is True for symlinks to existing files.
     if fp.is_file():
         return fp
     return None
@@ -894,6 +1029,27 @@ class LauncherHandler(SimpleHTTPRequestHandler):
                     self,
                     200,
                     resolve_sequon_positions(self.repo, stem, chain, enhanced=enhanced),
+                )
+                return
+            if path == "/api/interface":
+                qs = parse_qs(parsed.query)
+                pdb = (qs.get("pdb") or qs.get("pdb_stem") or [""])[0].strip()
+                chain = (qs.get("chain") or qs.get("chain_id") or ["A"])[0]
+                partners = (qs.get("partners") or [""])[0].strip()
+                nd_raw = (qs.get("neighbor_distance") or qs.get("neighbor") or ["8.0"])[0]
+                try:
+                    neighbor = float(nd_raw)
+                except ValueError as e:
+                    raise ValueError(f"Invalid neighbor_distance={nd_raw!r}") from e
+                if not pdb:
+                    raise ValueError("Missing pdb= (stem or filename)")
+                stem = pdb[:-4] if pdb.lower().endswith(".pdb") else pdb
+                _send_json(
+                    self,
+                    200,
+                    resolve_interface_positions(
+                        self.repo, stem, chain, partners, neighbor_distance=neighbor
+                    ),
                 )
                 return
             if path == "/api/config/defaults":
@@ -1040,6 +1196,7 @@ def main() -> int:
 
     LauncherHandler.repo = args.repo.resolve()
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    sync_glass_3dmol_js(STATIC_DIR / "glass_3dmol.js", debug=launcher_debug_env() or DEBUG)
     if not (STATIC_DIR / "index.html").is_file():
         print(f"Warning: missing UI at {STATIC_DIR / 'index.html'}", file=sys.stderr)
     # Same logo asset as interactive analysis / hub (Github_Glass_theme.png → static/logo.png).
@@ -1050,7 +1207,18 @@ def main() -> int:
     except Exception as e:
         _dbg(f"launcher logo prepare skipped: {e}")
 
-    httpd = ThreadingHTTPServer((args.host, args.port), LauncherHandler)
+    # Avoid EADDRINUSE after Ctrl+C / rapid restart (common "unable to connect" race).
+    ThreadingHTTPServer.allow_reuse_address = True
+    try:
+        httpd = ThreadingHTTPServer((args.host, args.port), LauncherHandler)
+    except OSError as e:
+        print(
+            f"Error: could not bind {args.host}:{args.port} ({e}). "
+            "Another process may still be releasing the port — wait a second and retry, "
+            "or: ./scripts/serve_run_launcher.sh --port 8790",
+            file=sys.stderr,
+        )
+        return 1
     url = f"http://{args.host}:{args.port}/"
     print(f"GLASS run launcher: {url}")
     print("Ctrl+C to stop (does not stop an active Nextflow run — use Stop in the UI).")

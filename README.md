@@ -204,7 +204,7 @@ Candidate positions are dropped before any Rosetta job is submitted if they viol
 | Cysteine conflict | The NxS/T triplet window around the candidate Asn would overlap a native Cys |
 | Native sequon +2 | The position is the +2 Ser/Thr of an existing N-glycosylation sequon (introducing a new sequon here would destroy the WT acceptor) |
 | Native sequon Asn-2 | The position is Asn-2 of an existing sequon (conflicts with WT sequon geometry) |
-| `exclude_positions` | Explicitly excluded in the config (empty by default) |
+| `exclude_positions` | Explicit exclusions: numeric ranges and/or `interface_<partners>` (e.g. `interface_HL`). Wild-type sequon Asn starts are not dropped by `interface_*` alone — list them numerically to exclude a WT site. |
 
 #### Full Pipeline Filtering
 
@@ -267,14 +267,14 @@ Glycan-masking decoy output is controlled by `decoy_output` in `config/config.in
 | `silent` (default) | Binary silent `.out` only (`-out:pdb false`). Smaller/faster. |
 | `pdb` | Write **all** decoy PDBs directly (`-out:pdb true`); no silent files. |
 
-Analysis and ranking still use `.sc` only. With `silent`, materialize the **best decoy per position** (lowest `total_score`) as needed:
+Analysis and ranking still use `.sc` only. With `silent` and `extract_improved_pdbs = true` (default), the pipeline (and postprocess) always extracts one **best decoy PDB per position** after merge: **highest PTM**, then **lowest design ΔE**. Manual re-run:
 
 ```bash
 ./scripts/extract_improved_pdbs.sh results/<run>
-./scripts/extract_improved_pdbs.sh results/<run> --position 42
+./scripts/extract_improved_pdbs.sh results/<run> --position 42 --force
 ```
 
-The interactive viewer does this automatically when `extract_improved_pdbs = true` (default). `initial_relax` always writes PDBs.
+`initial_relax` always writes PDBs.
 
 ### Interactive Analysis Viewer (optional)
 

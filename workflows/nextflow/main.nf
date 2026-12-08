@@ -198,6 +198,30 @@ process GLOBAL_MERGE {
     """
 }
 
+// Silent-first: materialize best decoy PDB per position (max PTM, then min ΔE).
+// No-op when decoy_output=pdb or extract_improved_pdbs=false (see nextflow_extract_improved_pdbs.sh).
+process EXTRACT_IMPROVED_PDBS {
+    tag 'extract_improved_pdbs'
+    label 'nf_light'
+    cpus 1
+    afterScript { "bash '${params.launch_dir}/scripts/nextflow_copy_task_logs.sh' '${params.launch_dir}' '${params.result_dir}' 'extract_improved_pdbs' '${task.name.replaceAll(/[^a-zA-Z0-9_.-]/, '_')}'" }
+
+    input:
+    val _ready
+
+    output:
+    val(true), emit: done
+
+    script:
+    """
+    cd '${params.launch_dir}'
+    bash scripts/nextflow_extract_improved_pdbs.sh \\
+      '${params.launch_dir}' \\
+      '${params.result_dir}' \\
+      '${params.config_ini_abs}'
+    """
+}
+
 process ANALYZE {
     tag 'analyze'
     label 'nf_light'
@@ -273,12 +297,14 @@ workflow {
         GLYCAN_MASKING_BATCH(ch_jobs)
         GLYCAN_MERGE_POSITIONS(GLYCAN_MASKING_BATCH.out.done.collect())
         GLOBAL_MERGE(GLYCAN_MERGE_POSITIONS.out.done)
-        POSITION_RUN_AUDIT(GLOBAL_MERGE.out.done)
+        EXTRACT_IMPROVED_PDBS(GLOBAL_MERGE.out.done)
+        POSITION_RUN_AUDIT(EXTRACT_IMPROVED_PDBS.out.done)
         ANALYZE(POSITION_RUN_AUDIT.out.done)
     } else {
         GLYCAN_MASKING_NOGLY(ch_pos)
         GLOBAL_MERGE(GLYCAN_MASKING_NOGLY.out.done.collect())
-        POSITION_RUN_AUDIT(GLOBAL_MERGE.out.done)
+        EXTRACT_IMPROVED_PDBS(GLOBAL_MERGE.out.done)
+        POSITION_RUN_AUDIT(EXTRACT_IMPROVED_PDBS.out.done)
         ANALYZE(POSITION_RUN_AUDIT.out.done)
     }
 }

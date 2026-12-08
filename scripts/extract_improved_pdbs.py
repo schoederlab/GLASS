@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Extract best-scoring decoy PDBs from Rosetta binary silent files.
+Extract best decoy PDBs from Rosetta binary silent files.
 
 For each out_by_position/<id>/:
-  - Prefer an existing *_best.pdb / decoy PDB
-  - Else parse the position scorefile, pick lowest total_score tag
+  - Prefer an existing *_best.pdb / decoy PDB (unless --force)
+  - Else parse the position scorefile; pick highest PTM, then lowest design ΔE
   - Run extract_pdbs (docker/apptainer) from silent *.out files
 
 Usage:
@@ -22,7 +22,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional
 
 DEBUG = os.environ.get("GLASS_EXTRACT_DEBUG", "").strip().lower() in (
     "1",
@@ -31,33 +31,49 @@ DEBUG = os.environ.get("GLASS_EXTRACT_DEBUG", "").strip().lower() in (
     "on",
 )
 
+_REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPO / "analysis"))
+from ini_utils import parse_ini  # noqa: E402
+
+# Design-ΔE columns (already relative to native); same preference as interactive report.
+_D_SCORE_COLS = (
+    "total_score_filter",
+    "r_total_energy_design_total_energy",
+    "dtotal_score",
+    "nag_total_energy_design_total_energy",
+)
+
 
 def _dbg(msg: str) -> None:
     if DEBUG:
         print(f"[DEBUG] extract: {msg}", file=sys.stderr)
 
 
-def parse_ini(path: Path) -> Dict[str, str]:
-    out: Dict[str, str] = {}
-    if not path.is_file():
-        return out
-    for line in path.read_text(errors="replace").splitlines():
-        raw = line.strip()
-        if not raw or raw.startswith("#") or raw.startswith(";"):
-            continue
-        if raw.startswith("[") and raw.endswith("]"):
-            continue
-        if "=" not in raw:
-            continue
-        k, v = raw.split("=", 1)
-        out[k.strip()] = v.split("#", 1)[0].strip()
-    return out
-
-
 def list_silent_files(pos_dir: Path) -> List[Path]:
     files = sorted(pos_dir.glob("*.out"))
     # Prefer position/batch naming; skip unrelated .out if any
     return [p for p in files if p.is_file()]
+
+
+def _is_scorefile_header(cols: List[str]) -> bool:
+    """True for SCORE header rows (column names), not decoy data rows.
+
+    Rosetta may write either ``SCORE: score …`` or ``SCORE: total_score score …``.
+    Require a non-numeric first field; prefer an explicit ``description`` column.
+    DEBUG: GLASS_EXTRACT_DEBUG=1
+    """
+    if not cols:
+        return False
+    # Classic / modern headers always name the decoy tag column.
+    if "description" in cols:
+        return True
+    if cols[0] in {"score", "total_score"}:
+        return True
+    try:
+        float(cols[0])
+    except ValueError:
+        return True
+    return False
 
 
 def parse_scorefile_rows(scorefile: Path) -> List[Dict[str, str]]:
@@ -73,7 +89,7 @@ def parse_scorefile_rows(scorefile: Path) -> List[Dict[str, str]]:
             continue
         # SCORE: col1 col2 ...  → drop SCORE:
         cols = parts[1:]
-        if cols and cols[0] == "score":
+        if header is None and _is_scorefile_header(cols):
             header = cols
             continue
         if header is None:
@@ -85,27 +101,82 @@ def parse_scorefile_rows(scorefile: Path) -> List[Dict[str, str]]:
     return rows
 
 
-def best_tag_from_scorefile(scorefile: Path) -> Optional[Tuple[str, float]]:
-    """Return (description_tag, total_score) for lowest total_score."""
-    best_tag = None
-    best_score = float("inf")
+def _parse_float(raw: Optional[str]) -> float:
+    if raw is None:
+        return float("nan")
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def row_ptm(row: Dict[str, str]) -> float:
+    """Mean of all PTMPredictionMetric* columns (analysis merges multi-chain the same way)."""
+    vals: List[float] = []
+    for k, v in row.items():
+        if "PTMPredictionMetric" not in k:
+            continue
+        x = _parse_float(v)
+        if x == x:
+            vals.append(x)
+    if not vals:
+        return float("nan")
+    return sum(vals) / len(vals)
+
+
+def row_d_total_score(row: Dict[str, str]) -> float:
+    """Design ΔE for ranking (prefer already-delta columns)."""
+    for col in _D_SCORE_COLS:
+        if col in row:
+            x = _parse_float(row[col])
+            if x == x:
+                return x
+    nag = row.get("nag_total_energy") or row.get("E_nag_absolute_total_score")
+    wt = row.get("native_total_energy") or row.get("E_wt_absolute_total_score")
+    if nag is not None and wt is not None:
+        a, b = _parse_float(nag), _parse_float(wt)
+        if a == a and b == b:
+            return a - b
+    # Last resort: absolute total_score (not ideal for glycan “best”, but better than skip).
+    return _parse_float(row.get("total_score") or row.get("score"))
+
+
+class BestTag(NamedTuple):
+    tag: str
+    ptm: float
+    d_total_score: float
+
+
+def best_tag_from_scorefile(scorefile: Path) -> Optional[BestTag]:
+    """Best decoy: highest PTM, then lowest design ΔE."""
+    best: Optional[BestTag] = None
     for row in parse_scorefile_rows(scorefile):
         tag = (row.get("description") or "").strip()
         if not tag or tag == "description":
             continue
-        raw = row.get("total_score") or row.get("score")
-        if raw is None:
+        ptm = row_ptm(row)
+        d_sc = row_d_total_score(row)
+        # Need at least one finite ranking signal
+        if ptm != ptm and d_sc != d_sc:
             continue
-        try:
-            sc = float(raw)
-        except ValueError:
+        cand = BestTag(tag=tag, ptm=ptm, d_total_score=d_sc)
+        if best is None:
+            best = cand
             continue
-        if sc < best_score:
-            best_score = sc
-            best_tag = tag
-    if best_tag is None:
-        return None
-    return best_tag, best_score
+        # Higher PTM wins; NaN PTM sorts below any finite PTM.
+        best_ptm = best.ptm if best.ptm == best.ptm else float("-inf")
+        cand_ptm = cand.ptm if cand.ptm == cand.ptm else float("-inf")
+        if cand_ptm > best_ptm:
+            best = cand
+            continue
+        if cand_ptm < best_ptm:
+            continue
+        # Same PTM (or both NaN): lower ΔE wins; NaN ΔE sorts worse than finite.
+        best_d = best.d_total_score if best.d_total_score == best.d_total_score else float("inf")
+        cand_d = cand.d_total_score if cand.d_total_score == cand.d_total_score else float("inf")
+        if cand_d < best_d:
+            best = cand
+    return best
 
 
 def find_scorefile(pos_dir: Path) -> Optional[Path]:
@@ -242,13 +313,18 @@ def extract_position(
     if picked is None:
         print(f"[WARN] {pos_dir.name}: no scored decoys in {sc.name}; skip", file=sys.stderr)
         return None
-    tag, score = picked
+    tag = picked.tag
     silents = list_silent_files(pos_dir)
     if not silents:
         print(f"[WARN] {pos_dir.name}: no silent *.out for tag {tag}; skip", file=sys.stderr)
         return None
 
-    print(f"{pos_dir.name}: extract tag={tag} total_score={score:.3f} from {len(silents)} silent file(s)")
+    ptm_s = f"{picked.ptm:.3f}" if picked.ptm == picked.ptm else "—"
+    d_s = f"{picked.d_total_score:.3f}" if picked.d_total_score == picked.d_total_score else "—"
+    print(
+        f"{pos_dir.name}: extract tag={tag} PTM={ptm_s} ΔE={d_s} "
+        f"from {len(silents)} silent file(s)"
+    )
     produced = run_extract_pdbs(
         repo=repo,
         silent_files=silents,
@@ -261,12 +337,29 @@ def extract_position(
     if dry_run:
         return best_name
     if not produced.is_file():
-        # Some Rosetta builds write into CWD with path quirks — search
-        hits = list(pos_dir.glob(f"{tag}.pdb")) + list(pos_dir.glob(f"*{tag}*.pdb"))
-        if not hits:
+        # Some Rosetta builds ignore -out:path:all and write <tag>.pdb into CWD
+        # (docker/apptainer -w /workspace = repo root). Search and relocate.
+        candidates = [
+            pos_dir / f"{tag}.pdb",
+            repo / f"{tag}.pdb",
+            *pos_dir.glob(f"*{tag}*.pdb"),
+            *repo.glob(f"{tag}.pdb"),
+        ]
+        hits = [p for p in candidates if p.is_file()]
+        # Deduplicate while preserving order
+        seen = set()
+        uniq: List[Path] = []
+        for p in hits:
+            rp = p.resolve()
+            if rp in seen:
+                continue
+            seen.add(rp)
+            uniq.append(p)
+        if not uniq:
             print(f"[WARN] {pos_dir.name}: extract_pdbs did not write {tag}.pdb", file=sys.stderr)
             return None
-        produced = hits[0]
+        produced = uniq[0]
+        _dbg(f"{pos_dir.name}: found extracted PDB at {produced}")
     if produced.resolve() != best_name.resolve():
         try:
             if best_name.exists() or best_name.is_symlink():
@@ -348,7 +441,15 @@ def main() -> int:
             ok += 1
             print(f"  → {path}")
     print(f"Done: {ok}/{len(positions)} position(s) have a best PDB")
-    return 0 if ok or not positions else 1
+    # Soft-fail: partial or total Rosetta filter failures must not block ANALYZE /
+    # interactive analysis. Missing decoys are already warned per position.
+    if ok == 0 and positions:
+        print(
+            "[WARN] no best PDBs extracted (all positions failed or lacked scored decoys); "
+            "continuing so analysis can still run on any merged score rows",
+            file=sys.stderr,
+        )
+    return 0
 
 
 if __name__ == "__main__":

@@ -201,18 +201,40 @@ def enrich_label(stage_id: str, label: str, text: str) -> str:
     return label
 
 
-def classify_log(text: str) -> Tuple[str, str, bool, str]:
-    """Return (stage_id, label, failed, fail_reason)."""
-    if re.search(r"BEGIN FILTER nag_pct_dE_over_abs_Ewt[\s\S]{0,800}?Filter passed: 0", text):
-        return "fail_nag_pct", "FAIL NAG%", True, "nag_pre_scan_pct"
-    if re.search(r"Filter nag_pct_dE_over_abs_Ewt reports failure", text):
-        return "fail_nag_pct", "FAIL NAG%", True, "nag_pre_scan_pct"
-    if re.search(r"Filter nag_dE_REU_filter reports failure", text) or re.search(
-        r"BEGIN FILTER nag_dE_REU_filter[\s\S]{0,800}?Filter passed: 0", text
+def _filter_failed(text: str, filter_name: str) -> bool:
+    """True if Rosetta SimpleMetricFilter ``filter_name`` failed in ``text``."""
+    if re.search(rf"Filter {re.escape(filter_name)} reports failure", text):
+        return True
+    # BEGIN … END block with Filter passed: 0 (same idea as position_run_audit.sh).
+    if re.search(
+        rf"BEGIN FILTER {re.escape(filter_name)}[\s\S]{{0,1200}}?Filter passed: 0",
+        text,
     ):
-        return "fail_nag_reu", "FAIL NAG ΔE", True, "nag_pre_scan_reu"
-    if re.search(r"Filter RMSD_filter reports failure", text):
-        return "fail_rmsd", "FAIL RMSD", True, "rmsd"
+        return True
+    return False
+
+
+def classify_log(text: str) -> Tuple[str, str, bool, str]:
+    """Return (stage_id, label, failed, fail_reason).
+
+    Filter failures are classified before generic job_error — Rosetta often
+    also emits UtilityExitException after a filter fail, which used to hide
+    RMSD / NAG / total_score reasons behind ``job_error``.
+    """
+    # Order matches Glycan_Masking.xml early-exit: RMSD → NAG pre-scan → final score.
+    if _filter_failed(text, "RMSD_filter"):
+        return "fail_rmsd", "FAIL RMSD filter", True, "RMSD_filter"
+    if _filter_failed(text, "nag_pct_dE_over_abs_Ewt"):
+        return "fail_nag_pct", "FAIL NAG% filter", True, "nag_pre_scan_pct"
+    if _filter_failed(text, "nag_dE_REU_filter"):
+        return "fail_nag_reu", "FAIL NAG ΔE filter", True, "nag_pre_scan_reu"
+    if _filter_failed(text, "total_score_filter"):
+        return "fail_score", "FAIL total_score filter", True, "total_score_filter"
+    # Delta-energy style filters sometimes named in XML / logs.
+    if _filter_failed(text, "dtotal_score"):
+        return "fail_dscore", "FAIL ΔE filter", True, "dtotal_score_filter"
+    if re.search(r"ERROR: Residues around modification site", text):
+        return "fail_ptm_site", "FAIL PTM site", True, "ptm_site_error"
     # Avoid matching XML dump text; require JobDistributor / exit phrasing.
     if re.search(r"UtilityExitException|Error\(s\) were encountered when running jobs", text):
         return "fail_job", "FAIL job", True, "job_error"
@@ -336,6 +358,8 @@ def snapshot(
             continue
 
         # Reuse prior classification when log bytes and PDB presence are unchanged.
+        # Always re-parse generic job_error so filter-specific reasons can upgrade
+        # after classify_log improvements without waiting for a log rewrite.
         if cache is not None:
             prev = cache.get(pid)
             if (
@@ -343,6 +367,7 @@ def snapshot(
                 and prev.mtime == ps.log_mtime
                 and prev.size == ps.log_size
                 and prev.has_pdb == ps.has_pdb
+                and not (prev.failed and prev.fail_reason in ("job_error", "rmsd"))
             ):
                 ps.stage = prev.stage
                 ps.label = prev.label

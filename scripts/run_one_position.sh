@@ -12,6 +12,8 @@
 #   GLASS_MASKING_DEBUG=1           — verbose
 #   GLASS_MASKING_MPWOD=0           — omit MPWOD for glycans *parallel* batches only (testing)
 #   GLASS_PARALLEL_STAGGER_SECONDS  — sleep (batch_id-1)*N before Rosetta in parallel mode (default 2)
+#   GLASS_ROSETTA_LOG_TIMESTAMPS=1  — prefix each Rosetta log line with ISO wall-clock time
+#                                     (benchmarks; enables per-stage duration parsing)
 #
 set -euo pipefail
 
@@ -275,6 +277,41 @@ if [[ -z "$container_backend" ]]; then
 fi
 rosetta_apptainer_image=$(grep "^rosetta_apptainer_image" "$CONFIG_FILE" | cut -d'=' -f2 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
+# Optional ISO timestamps on every Rosetta log line (benchmarks / stage timing).
+_ts_raw="$(echo "${GLASS_ROSETTA_LOG_TIMESTAMPS:-0}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+_ROSETTA_LOG_TS=0
+if [[ "$_ts_raw" == "1" || "$_ts_raw" == "true" || "$_ts_raw" == "yes" || "$_ts_raw" == "on" ]]; then
+    _ROSETTA_LOG_TS=1
+fi
+_TS_PREFIX_PY="${SCRIPT_DIR}/prefix_log_timestamps.py"
+if [[ "$_ROSETTA_LOG_TS" -eq 1 ]]; then
+    if [[ ! -f "$_TS_PREFIX_PY" ]]; then
+        echo "Error: GLASS_ROSETTA_LOG_TIMESTAMPS=1 but missing $_TS_PREFIX_PY" >&2
+        exit 1
+    fi
+    [[ "${GLASS_MASKING_DEBUG}" == "1" ]] && echo "[DEBUG] Rosetta log timestamps ON → $LOG_FILE" >&2
+fi
+
+# Shared Rosetta argv after the container launcher (docker/apptainer + image differ).
+_ROSETTA_ARGS=(
+    rosetta_scripts
+    -s "$pdb_path"
+    -parser:protocol "scripts/Glycan_Masking.xml"
+    -parser:script_vars "start=$start_qualified" "enhanced=$enhanced" "protocol=$rosetta_protocol" "rmsd_cutoff=$rmsd_filter" "nag_score_cutoff=$nag_score_cutoff" "nag_pct_cutoff=$nag_pct_cutoff" "glycan_sampler_rounds=$glycan_sampler_rounds" "design_x_positions=$design_x_positions"
+    -out:suffix _"$suffix"
+    -scorefile "$scorefile_for_rosetta"
+    -out:path:all "$job_output_dir"
+    -nstruct "$effective_nstruct"
+    -in:file:native "$pdb_path"
+    -pdb_comments
+    -ignore_unrecognized_res
+    -ignore_zero_occupancy false
+    -include_sugars
+    -beta -ex1 -ex2 -use_input_sc
+    "${_EXTRA_DECOY_OUT[@]}"
+    "${_EXTRA_MPWOD[@]}"
+)
+
 rosetta_exit_code=0
 case "$container_backend" in
   apptainer)
@@ -286,24 +323,17 @@ case "$container_backend" in
     # We want to gracefully handle Rosetta exits due to filters.
     # Temporarily disable 'exit-on-error' to capture exit code.
     set +e
-    apptainer run -B "$(pwd)":/workspace -W /workspace "$image" rosetta_scripts \
-        -s "$pdb_path" \
-        -parser:protocol "scripts/Glycan_Masking.xml" \
-        -parser:script_vars start="$start_qualified" enhanced="$enhanced" protocol="$rosetta_protocol" rmsd_cutoff="$rmsd_filter" nag_score_cutoff="$nag_score_cutoff" nag_pct_cutoff="$nag_pct_cutoff" glycan_sampler_rounds="$glycan_sampler_rounds" design_x_positions="$design_x_positions" \
-        -out:suffix _"$suffix" \
-        -scorefile "$scorefile_for_rosetta" \
-        -out:path:all "$job_output_dir" \
-        -nstruct "$effective_nstruct" \
-        -in:file:native "$pdb_path" \
-        -pdb_comments \
-        -ignore_unrecognized_res \
-        -ignore_zero_occupancy false \
-        -include_sugars \
-        -beta -ex1 -ex2 -use_input_sc \
-        "${_EXTRA_DECOY_OUT[@]}" \
-        "${_EXTRA_MPWOD[@]}" \
-        >> "$LOG_FILE" 2>&1
-    rosetta_exit_code=$?
+    if [[ "$_ROSETTA_LOG_TS" -eq 1 ]]; then
+        apptainer run -B "$(pwd)":/workspace -W /workspace "$image" \
+            "${_ROSETTA_ARGS[@]}" 2>&1 \
+            | python3 -u "$_TS_PREFIX_PY" >> "$LOG_FILE"
+        rosetta_exit_code=${PIPESTATUS[0]}
+    else
+        apptainer run -B "$(pwd)":/workspace -W /workspace "$image" \
+            "${_ROSETTA_ARGS[@]}" \
+            >> "$LOG_FILE" 2>&1
+        rosetta_exit_code=$?
+    fi
     set -e
     ;;
   *)
@@ -311,24 +341,17 @@ case "$container_backend" in
     # We want to gracefully handle Rosetta exits due to filters.
     # Temporarily disable 'exit-on-error' to capture exit code.
     set +e
-    docker run -u "$(id -u):$(id -g)" -v "$(pwd)":/workspace -w /workspace "$container" rosetta_scripts \
-        -s "$pdb_path" \
-        -parser:protocol "scripts/Glycan_Masking.xml" \
-        -parser:script_vars start="$start_qualified" enhanced="$enhanced" protocol="$rosetta_protocol" rmsd_cutoff="$rmsd_filter" nag_score_cutoff="$nag_score_cutoff" nag_pct_cutoff="$nag_pct_cutoff" glycan_sampler_rounds="$glycan_sampler_rounds" design_x_positions="$design_x_positions" \
-        -out:suffix _"$suffix" \
-        -scorefile "$scorefile_for_rosetta" \
-        -out:path:all "$job_output_dir" \
-        -nstruct "$effective_nstruct" \
-        -in:file:native "$pdb_path" \
-        -pdb_comments \
-        -ignore_unrecognized_res \
-        -ignore_zero_occupancy false \
-        -include_sugars \
-        -beta -ex1 -ex2 -use_input_sc \
-        "${_EXTRA_DECOY_OUT[@]}" \
-        "${_EXTRA_MPWOD[@]}" \
-        >> "$LOG_FILE" 2>&1
-    rosetta_exit_code=$?
+    if [[ "$_ROSETTA_LOG_TS" -eq 1 ]]; then
+        docker run -u "$(id -u):$(id -g)" -v "$(pwd)":/workspace -w /workspace "$container" \
+            "${_ROSETTA_ARGS[@]}" 2>&1 \
+            | python3 -u "$_TS_PREFIX_PY" >> "$LOG_FILE"
+        rosetta_exit_code=${PIPESTATUS[0]}
+    else
+        docker run -u "$(id -u):$(id -g)" -v "$(pwd)":/workspace -w /workspace "$container" \
+            "${_ROSETTA_ARGS[@]}" \
+            >> "$LOG_FILE" 2>&1
+        rosetta_exit_code=$?
+    fi
     set -e
     ;;
 esac

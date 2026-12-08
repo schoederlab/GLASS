@@ -1,0 +1,10 @@
+# Position selection for all benchmark matrix cells (copied into each session INI
+# as position_ranges by run_matrix.py).
+#
+# Layer keywords (same as config.ini / prepare_positions):
+#   surface
+#   boundary
+#   surface,boundary   → surface_and_boundary
+# Or numeric: 7,12,23-30
+#
+surface,boundary

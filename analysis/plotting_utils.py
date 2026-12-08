@@ -57,22 +57,18 @@ class PlottingUtils:
         plt.style.use('default')
         sns.set_palette("husl")
     
-    def get_standard_colors(self) -> Dict[str, str]:
-        """
-        Get standardized color mapping for plots.
-        
-        Returns:
-            Dict[str, str]: Dictionary mapping category names to colors
-        """
+    @classmethod
+    def get_standard_colors(cls) -> Dict[str, str]:
+        """Standardized category→color map (no instance / output_dir needed)."""
         return {
-            'Potential glycan sites': self.COLOR_BLACK,
-            'Introduced glycan motifs': self.COLOR_NEW,
-            'Introduced NxS': self.COLOR_NEW,  # Same color as new positions, different marker
-            'Introduced NxT': self.COLOR_NEW,  # Same color as new positions, different marker
-            'Wild-type glycosylation': self.COLOR_WILDTYPE,
-            'Wild-type positions': self.COLOR_WILDTYPE,
-            'Too close to wt glycan': self.COLOR_GREY,
-            'New positions': self.COLOR_NEW
+            'Potential glycan sites': cls.COLOR_BLACK,
+            'Introduced glycan motifs': cls.COLOR_NEW,
+            'Introduced NxS': cls.COLOR_NEW,  # Same color as new positions, different marker
+            'Introduced NxT': cls.COLOR_NEW,  # Same color as new positions, different marker
+            'Wild-type glycosylation': cls.COLOR_WILDTYPE,
+            'Wild-type positions': cls.COLOR_WILDTYPE,
+            'Too close to wt glycan': cls.COLOR_GREY,
+            'New positions': cls.COLOR_NEW
         }
     
     def format_axes_labels(self, ax, xlabel: str, ylabel: str) -> None:

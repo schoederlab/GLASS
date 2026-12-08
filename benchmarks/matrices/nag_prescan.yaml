@@ -1,0 +1,12 @@
+# Matrix C: NAG pre-scan on vs off (identical otherwise).
+group: nag_prescan
+description: Compare enable_pre_scan true/false; highlight time_to_nag_filter vs full path.
+
+fixed:
+  nstruct: 1
+  glycan_sampler_rounds: 25
+  glycan_batch_size: 10
+
+sweep:
+  key: enable_pre_scan
+  values: [true, false]
