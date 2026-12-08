@@ -31,8 +31,8 @@
 #
 
 #SBATCH --job-name=GLASS
-#SBATCH --output=GLASS_%j.out
-#SBATCH --error=GLASS_%j.err
+#SBATCH --output=logs/GLASS_%j.out
+#SBATCH --error=logs/GLASS_%j.err
 #SBATCH --time=02:00:00
 #SBATCH --mem=1GB
 #SBATCH --cpus-per-task=1
@@ -89,12 +89,30 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ -n "${SLURM_SUBMIT_DIR:-}" ]]; then
-    SCRIPT_DIR="$SLURM_SUBMIT_DIR"
-else
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-fi
-REPO_ROOT="$SCRIPT_DIR"
+# Slurm copies this script into /var/spool/slurmd/; do not trust BASH_SOURCE alone.
+_glass_source_repo_helper() {
+    local c
+    for c in \
+        "${SLURM_SUBMIT_DIR:-}/scripts/glass_repo_root.sh" \
+        "${GLASS_LAUNCH_DIR:-}/scripts/glass_repo_root.sh" \
+        "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/glass_repo_root.sh"
+    do
+        if [[ -n "$c" && -f "$c" ]]; then
+            # shellcheck source=scripts/glass_repo_root.sh
+            source "$c"
+            return 0
+        fi
+    done
+    echo "Error: cannot find scripts/glass_repo_root.sh (Slurm spool vs repo root)." >&2
+    echo "  Submit from the GLASS repo: cd /path/to/GLASS && sbatch run_glass_nextflow.sh slurm" >&2
+    return 1
+}
+_glass_source_repo_helper || exit 1
+_src_hint="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(glass_repo_root "$_src_hint")" || exit 1
+SCRIPT_DIR="$REPO_ROOT"
+mkdir -p "$REPO_ROOT/logs"
+cd "$REPO_ROOT"
 
 CONFIG_FILE="${CUSTOM_CONFIG_INI:-config/config.ini}"
 if [[ -f "$REPO_ROOT/$CONFIG_FILE" ]]; then

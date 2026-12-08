@@ -4,7 +4,7 @@
 # Mirrors ./run_glass_nextflow.sh: first arg is local|slurm; remaining args go to
 # benchmarks/run_benchmarks.py. Safe to sbatch on HPC (SBATCH headers below).
 #
-# Usage:
+# Usage (always invoke from the GLASS repo root):
 #   ./benchmarks/run_benchmarks.sh local --all
 #   ./benchmarks/run_benchmarks.sh local --group nag_prescan
 #   ./benchmarks/run_benchmarks.sh slurm --all
@@ -24,8 +24,8 @@
 # Driver job resources (each matrix cell still submits its own Nextflow/Slurm tasks
 # when profile=slurm). Raise --time if the full suite will exceed this wallclock.
 #SBATCH --job-name=GLASS_bench
-#SBATCH --output=GLASS_bench_%j.out
-#SBATCH --error=GLASS_bench_%j.err
+#SBATCH --output=logs/GLASS_bench_%j.out
+#SBATCH --error=logs/GLASS_bench_%j.err
 #SBATCH --time=48:00:00
 #SBATCH --mem=4GB
 #SBATCH --cpus-per-task=1
@@ -33,8 +33,30 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Slurm copies this script into /var/spool/slurmd/; BASH_SOURCE is not the repo.
+# Prefer SLURM_SUBMIT_DIR + shared helper (same as run_glass_nextflow.sh).
+_glass_source_repo_helper() {
+    local c
+    for c in \
+        "${SLURM_SUBMIT_DIR:-}/scripts/glass_repo_root.sh" \
+        "${GLASS_LAUNCH_DIR:-}/scripts/glass_repo_root.sh" \
+        "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../scripts/glass_repo_root.sh"
+    do
+        if [[ -n "$c" && -f "$c" ]]; then
+            # shellcheck source=../scripts/glass_repo_root.sh
+            source "$c"
+            return 0
+        fi
+    done
+    echo "Error: cannot find scripts/glass_repo_root.sh." >&2
+    echo "  Submit from the GLASS repo: cd /path/to/GLASS && sbatch benchmarks/run_benchmarks.sh slurm --all" >&2
+    return 1
+}
+_glass_source_repo_helper || exit 1
+_src_hint="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(glass_repo_root "$_src_hint")" || exit 1
+SCRIPT_DIR="$REPO_ROOT/benchmarks"
+mkdir -p "$REPO_ROOT/logs"
 cd "$REPO_ROOT"
 
 MODE="${1:-}"
