@@ -14,10 +14,13 @@
 #   GLASS_PARALLEL_STAGGER_SECONDS  — sleep (batch_id-1)*N before Rosetta in parallel mode (default 2)
 #   GLASS_ROSETTA_LOG_TIMESTAMPS=1  — prefix each Rosetta log line with ISO wall-clock time
 #                                     (benchmarks; enables per-stage duration parsing)
+#   GLASS_APPTAINER_DEBUG=1         — log apptainer launcher (see glass_apptainer.sh)
 #
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=glass_apptainer.sh
+source "$SCRIPT_DIR/glass_apptainer.sh"
 GLASS_ROOT="$(dirname "$SCRIPT_DIR")"
 # Allow overriding the config path from the launcher via environment variable.
 # Use repo default if unset.
@@ -322,14 +325,15 @@ case "$container_backend" in
     fi
     # We want to gracefully handle Rosetta exits due to filters.
     # Temporarily disable 'exit-on-error' to capture exit code.
+    # glass_apptainer_run adds --cleanenv (Slurm PMI/MPI env otherwise breaks Rosetta MPI_Init).
     set +e
     if [[ "$_ROSETTA_LOG_TS" -eq 1 ]]; then
-        apptainer run -B "$(pwd)":/workspace -W /workspace "$image" \
+        glass_apptainer_run "$image" \
             "${_ROSETTA_ARGS[@]}" 2>&1 \
             | python3 -u "$_TS_PREFIX_PY" >> "$LOG_FILE"
         rosetta_exit_code=${PIPESTATUS[0]}
     else
-        apptainer run -B "$(pwd)":/workspace -W /workspace "$image" \
+        glass_apptainer_run "$image" \
             "${_ROSETTA_ARGS[@]}" \
             >> "$LOG_FILE" 2>&1
         rosetta_exit_code=$?

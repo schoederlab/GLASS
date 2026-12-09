@@ -9,7 +9,12 @@
 # Stdout/stderr: Rosetta only (Nextflow/Snakemake capture per process); no per-run log paths here.
 #
 # DEBUG: GLASS_INITIAL_RELAX_DEBUG=1 — verbose shell.
+#         GLASS_APPTAINER_DEBUG=1    — log apptainer launcher (see glass_apptainer.sh).
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=glass_apptainer.sh
+source "$SCRIPT_DIR/glass_apptainer.sh"
 
 input_pdb="$1"
 config="$2"
@@ -78,17 +83,9 @@ case "$container_backend" in
             echo "Error: container_backend=apptainer but rosetta_apptainer_image is not set in config.ini." >&2
             exit 1
         fi
-        _apptainer_bin=""
-        if command -v apptainer >/dev/null 2>&1; then
-            _apptainer_bin="apptainer"
-        elif command -v singularity >/dev/null 2>&1; then
-            _apptainer_bin="singularity"
-        else
-            echo "Error: neither apptainer nor singularity found in PATH." >&2
-            exit 127
-        fi
         set +e
-        "${_apptainer_bin}" run -B "$(pwd)":/workspace -W /workspace "$image" relax \
+        # --cleanenv via glass_apptainer_run: avoids Slurm PMI/MPI env breaking Rosetta MPI_Init.
+        glass_apptainer_run "$image" relax \
             -s "$rel_input" \
             -relax:fast \
             -relax:constrain_relax_to_start_coords \

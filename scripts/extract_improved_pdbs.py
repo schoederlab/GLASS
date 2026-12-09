@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +48,17 @@ _D_SCORE_COLS = (
 def _dbg(msg: str) -> None:
     if DEBUG:
         print(f"[DEBUG] extract: {msg}", file=sys.stderr)
+
+
+def _apptainer_bin() -> str:
+    """Resolve apptainer or singularity; prefer apptainer."""
+    for name in ("apptainer", "singularity"):
+        path = shutil.which(name)
+        if path:
+            return path
+    raise FileNotFoundError(
+        "neither apptainer nor singularity found in PATH"
+    )
 
 
 def list_silent_files(pos_dir: Path) -> List[Path]:
@@ -244,9 +256,11 @@ def run_extract_pdbs(
         return out_dir / f"{tag}.pdb"
 
     if container_backend == "apptainer":
+        # --cleanenv: Slurm PMI/MPI host env otherwise breaks Rosetta MPI_Init.
         cmd = [
-            "apptainer",
+            _apptainer_bin(),
             "run",
+            "--cleanenv",
             "-B",
             f"{repo}:/workspace",
             "-W",
